@@ -1,0 +1,79 @@
+diff --git a/src/Meitou.Simulation/Bodies/BodySystem.cs b/src/Meitou.Simulation/Bodies/BodySystem.cs
+index 72798db..596fcb1 100644
+--- a/src/Meitou.Simulation/Bodies/BodySystem.cs
++++ b/src/Meitou.Simulation/Bodies/BodySystem.cs
+@@ -768,6 +768,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
+                 if (world.RemovalVetoes.Keeps(world, corpse, unloaded ? RemovalKind.CorpseUnloaded : RemovalKind.CorpseDecayed)) continue;
+ 
+                 world.Uniques.Left(corpse);
++                world.Saved?.Destroyed(corpse);
+                 table.Remove(corpse);
+             }
+         }
+@@ -861,6 +862,7 @@ public sealed class BodySystem(GameConstants constants, BodyOptions? options = n
+         if (world.BloodMarks is { } marks && cold.Race is { } race)
+             marks.Enqueue(new BloodMark(BloodMarkKind.Explosion, id, at, blow, race.BleedRate > 0 ? 1 : 0, race.BloodColour, race.StringId));
+         world.Uniques.Left(id);
++        world.Saved?.Destroyed(id);
+         table.Remove(id);
+     }
+ }
+diff --git a/src/Meitou.Simulation/Kidnap/CaptiveSystem.cs b/src/Meitou.Simulation/Kidnap/CaptiveSystem.cs
+index 2d896bc..48c951f 100644
+--- a/src/Meitou.Simulation/Kidnap/CaptiveSystem.cs
++++ b/src/Meitou.Simulation/Kidnap/CaptiveSystem.cs
+@@ -1514,6 +1514,7 @@ public sealed partial class CaptiveSystem(PopulationData data, CombatSystem? com
+         {
+             var id = table.IdOf(c);
+             world.Uniques.Left(id);
++            world.Saved?.Destroyed(id);
+             table.Remove(id);
+         }
+ 
+diff --git a/src/Meitou.Simulation/Production/CorpseDisposal.cs b/src/Meitou.Simulation/Production/CorpseDisposal.cs
+index b609157..9ee6ab6 100644
+--- a/src/Meitou.Simulation/Production/CorpseDisposal.cs
++++ b/src/Meitou.Simulation/Production/CorpseDisposal.cs
+@@ -212,6 +212,7 @@ public static class CorpseDisposal
+         if (table.TryResolveNext(body, out int b)) world.EmitSound(SoundKind.FedToMachine, b, table.Next[b].Position, armour: world.BodyArmourMaterial(b));
+ 
+         world.Uniques.Left(body);
++        world.Saved?.Destroyed(body);
+         table.Remove(body);
+         return true;
+     }
+diff --git a/src/Meitou.Simulation/Saving/SavedPopulation.cs b/src/Meitou.Simulation/Saving/SavedPopulation.cs
+index cbc72ae..11dac12 100644
+--- a/src/Meitou.Simulation/Saving/SavedPopulation.cs
++++ b/src/Meitou.Simulation/Saving/SavedPopulation.cs
+@@ -282,6 +282,30 @@ public sealed class SavedPopulation
+     /// </summary>
+     public List<SavedPlatoon> Platoons { get; } = [];
+     /// <summary>
++    /// Crossroads NL7 correction: the world destroyed character <paramref name="id"/> for good (a corpse decayed or unloaded, eaten or fed into a
++    /// machine, a body burst). When it was made from a member of one of the save's NPC platoons, that member is marked
++    /// <see cref="SavedMember.Gone"/> at once, as <see cref="SavedCharacters.Store"/> marks one whose body went before its platoon left: the next
++    /// save leaves it out of its platoon's list, as the original's destroyed character leaves its platoon file, and the platoon never makes it
++    /// again. Before, a character that died after the loaded save and whose corpse went while its platoon stayed in the world was written back as
++    /// the loaded save had it: alive. Matched by the member's live handle, which only the platoon's spawn sets. Serial phases (the callers').
++    /// </summary>
++    internal void Destroyed(CharacterId id)
++    {
++        if (id.IsNone) return;
++
++        foreach (var sp in Platoons)
++        {
++            foreach (var m in sp.Members)
++            {
++                if (m.Live != id) continue;
++
++                m.Gone = true;
++                m.Live = CharacterId.None;
++                return;
++            }
++        }
++    }
++    /// <summary>
+     /// The member of a save's NPC platoon a character was made from; null for a character of the player's platoons.
+     /// </summary>
+     public SavedMember? MemberOf(SavedCharacterLink link) =>

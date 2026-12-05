@@ -1,0 +1,76 @@
+diff --git a/src/Meitou.Simulation/CharacterTable.cs b/src/Meitou.Simulation/CharacterTable.cs
+index be78435..eb5b765 100644
+--- a/src/Meitou.Simulation/CharacterTable.cs
++++ b/src/Meitou.Simulation/CharacterTable.cs
+@@ -262,6 +262,17 @@ public sealed class CharacterCold
+     /// </summary>
+     public Vector2 BlockedAt { get; set; }
+ 
++    /// <summary>
++    /// Crossroads FG4, the provisional part of a long route: where the walker stood, and the goal it had, when <see cref="ProvisionalBlocked"/> last
++    /// counted a block. While it still stands within a stride of that spot with that goal, a path with a navmesh part asked for again from there does
++    /// not clear the count (<see cref="MovementSystem.SameProvisionalBlock"/>). Not saved, not hashed.
++    /// </summary>
++    public Vector2 ProvisionalBlockedAt { get; set; }
++    /// <summary>
++    /// See <see cref="ProvisionalBlockedAt"/>.
++    /// </summary>
++    public Vector2 ProvisionalBlockedGoal { get; set; }
++
+     /// <summary>
+     /// The goal of the walk the movement system last gave up (no path, or blocked past the limits). Not hashed.
+     /// </summary>
+diff --git a/src/Meitou.Simulation/Movement/MovementSystem.Splice.cs b/src/Meitou.Simulation/Movement/MovementSystem.Splice.cs
+index b5a6dc0..591600c 100644
+--- a/src/Meitou.Simulation/Movement/MovementSystem.Splice.cs
++++ b/src/Meitou.Simulation/Movement/MovementSystem.Splice.cs
+@@ -119,7 +119,7 @@ public sealed partial class MovementSystem
+             : cold.PathExact == int.MaxValue ? int.MaxValue
+             : added + Math.Max(cold.PathExact - (end + 1), 0);
+ 
+-        if (head.Exact > 1) cold.ProvisionalBlocked = 0;
++        if (head.Exact > 1 && !SameProvisionalBlock(n, cold)) cold.ProvisionalBlocked = 0;   // Crossroads FG4
+ 
+         n.PathCursor = Join(walk, n.Position, head.Points[0], cold.Path);
+     }
+diff --git a/src/Meitou.Simulation/Movement/MovementSystem.cs b/src/Meitou.Simulation/Movement/MovementSystem.cs
+index 7f1cf6e..ad4e8f8 100644
+--- a/src/Meitou.Simulation/Movement/MovementSystem.cs
++++ b/src/Meitou.Simulation/Movement/MovementSystem.cs
+@@ -956,7 +956,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
+     {
+         cold.Path = [.. path.Points.Skip(1)];
+         cold.PathExact = path.IsProvisional ? path.Exact - 1 : int.MaxValue;
+-        if (path.Exact > 1) cold.ProvisionalBlocked = 0;
++        if (path.Exact > 1 && !SameProvisionalBlock(n, cold)) cold.ProvisionalBlocked = 0;   // Crossroads FG4
+ 
+         n.PathCursor = Join(walk, n.Position, path.Points[0], cold.Path);
+         n.Flags |= (ushort)MoveFlags.HasPath;
+@@ -1060,6 +1060,7 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
+     {
+         bool provisional = n.PathCursor >= cold.PathExact;
+         if (!provisional && cold.BlockedRepaths == 0) cold.BlockedAt = new Vector2(n.Position.X, n.Position.Z);
++        if (provisional) (cold.ProvisionalBlockedAt, cold.ProvisionalBlockedGoal) = (new Vector2(n.Position.X, n.Position.Z), n.Goal);   // Crossroads FG4
+ 
+         bool within = provisional ? ++cold.ProvisionalBlocked <= ProvisionalBlockedLimit : ++cold.BlockedRepaths <= BlockedRepathLimit;
+         if (!within && !cold.OrderMove) return false;
+@@ -1083,6 +1084,19 @@ public sealed partial class MovementSystem(PathService paths) : ITickSystem, IDi
+     static bool LeftBlockedSpot(in CharacterHot p, CharacterCold cold) =>
+         Vector2.DistanceSquared(new Vector2(p.Position.X, p.Position.Z), cold.BlockedAt) > ArriveRadius * ArriveRadius;
+ 
++    /// <summary>
++    /// Crossroads FG4, the provisional part of a long route: whether the walker still stands within a stride of the spot where
++    /// <see cref="CharacterCold.ProvisionalBlocked"/> last counted a block, with the goal it had then. A path with a navmesh part found from there is
++    /// the same walk tried again, not progress, and does not clear the count. The stock rule cleared it on every answer with a navmesh part; an
++    /// answer asked for at a block inside loaded zones always has one, so the count went 0, 1, 0 and a walker that could not take its next step asked
++    /// for the same path on every tick for good (Observed in Crossroads FG4: a Hungry Bandit following its leader at the Hub; Crossroads check NAV2).
++    /// The navmesh part's count keeps the stock rule (<see cref="LeftBlockedSpot"/>, #1054). A walker that has moved on, or has another goal, is not
++    /// held to the old count.
++    /// </summary>
++    internal static bool SameProvisionalBlock(in CharacterHot n, CharacterCold cold) =>
++        cold.ProvisionalBlocked > 0 && n.Goal == cold.ProvisionalBlockedGoal
++        && Vector2.DistanceSquared(new Vector2(n.Position.X, n.Position.Z), cold.ProvisionalBlockedAt) <= ArriveRadius * ArriveRadius;
++
+     /// <summary>
+     /// A blocked walk given up (<see cref="AsksAgainBlocked"/>): the path is dropped and the walker waits before trying again; a follower steering at
+     /// its slot takes paths for a while.

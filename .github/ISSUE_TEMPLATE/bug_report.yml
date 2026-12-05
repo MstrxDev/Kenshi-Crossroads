@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in Kenshi: Crossroads does not work as described.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. The quickest way is the game's **FEEDBACK & SUPPORT** (or **Report-Problem.cmd** if the game does not
+        start): it fills in versions and logs and removes invitation codes, your user and PC names, folders and network addresses.
+        Please look at a report before you attach it. Never post an invitation code. Security problems: see SECURITY.md instead.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Installing or starting the game
+        - Singleplayer
+        - Multiplayer or connection
+        - Combat, injuries or items in a shared world
+        - Hosting, worlds or saving
+        - Graphics, crash or performance
+        - Feedback form or problem report
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Build
+      description: The line at the bottom of the main menu (for example "Kenshi: Crossroads v0.1.0-alpha.1 · Public Alpha I · Mstrx · build c11lan-...").
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, step by step, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: PC
+      description: Windows version, graphics card and driver, Kenshi version (GOG or Steam), one PC or two.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report and screenshots
+      description: Attach the report ZIP from the `reports` folder (after checking it) and any screenshots.

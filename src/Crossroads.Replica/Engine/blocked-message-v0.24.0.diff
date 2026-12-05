@@ -1,0 +1,34 @@
+diff --git a/src/Meitou.Game/Host/GameConsole.cs b/src/Meitou.Game/Host/GameConsole.cs
+index ef05901..293a541 100644
+--- a/src/Meitou.Game/Host/GameConsole.cs
++++ b/src/Meitou.Game/Host/GameConsole.cs
+@@ -73,7 +73,8 @@ static partial class GameConsole
+ 
+     /// <summary>
+     /// When Windows refused one of our files, says so in a message box before the game closes: our binaries are not code-signed, and Smart App
+-    /// Control blocks unsigned files it has no reputation for. Anything else is left to the log.
++    /// Control blocks unsigned files it has no reputation for. Anything else is left to the log. (Kenshi: Crossroads: the message names the game
++    /// and points to its guide and its problem report; it never tells the player to turn a Windows protection off.)
+     /// </summary>
+     static void ExplainBlocked(Exception? e)
+     {
+@@ -82,14 +83,12 @@ static partial class GameConsole
+         {
+             if (e is not FileLoadException { HResult: PolicyBlocked } blocked) continue;
+             string file = Path.GetFileName(blocked.FileName ?? "") is { Length: > 0 } name ? name : "a game file";
+-            string text = $"Windows blocked {file}, so Meitou has to close.\n\n" +
+-                "Meitou's files are not code-signed yet, and Smart App Control blocks unsigned files that Microsoft does not know. " +
+-                "To play, turn it off in " +
+-                "Windows Security > App & browser control > Smart App Control settings. On some Windows versions it cannot be turned back on " +
+-                "without reinstalling Windows.\n\n" +
+-                "If Smart App Control is already off, an App Control policy set by your organisation blocked the file.";
++            string text = $"Windows blocked {file}, so Kenshi: Crossroads has to close.\n\n" +
++                "This alpha's files are not code-signed yet, and Smart App Control (or an App Control policy set on this PC) blocks unsigned " +
++                "files that Microsoft does not know. Playing on a PC where Smart App Control is on is not supported in this alpha.\n\n" +
++                "START-HERE.md in the game folder explains this (Windows security); Report-Problem.cmd there makes a report for the team.";
+             Console.Error.WriteLine($"blocked   {text.Replace("\n\n", " ")}");
+-            MessageBoxW(0, text, "Meitou", MessageBoxIconError | MessageBoxTopmost | MessageBoxSetForeground);
++            MessageBoxW(0, text, "Kenshi: Crossroads", MessageBoxIconError | MessageBoxTopmost | MessageBoxSetForeground);
+             return;
+         }
+     }

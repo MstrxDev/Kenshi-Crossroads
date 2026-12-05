@@ -1,0 +1,131 @@
+Crossroads adaptation of upstream MeitouClient commit 51f2ebcfb155c79c74a260f74d64e36d8ad2bc32 to the pin (v0.24.0, 5de4342).
+Not a verbatim backport: upstream's commit does not apply to the pin (its four source files changed upstream after the pin).
+
+Upstream commit: 51f2ebcfb155c79c74a260f74d64e36d8ad2bc32 (first in release v0.24.5)
+Upstream author: VlcekM <martin_vlcek@visplus.sk>
+Upstream date:   Mon Nov 30 12:57:56 2026 +0100
+Upstream subject: Terrain resolve targets are made before the scene pass opens: their aliasing barrier was recorded inside the rendering
+                  (sync validation)
+Licence: upstream MeitouClient code, GPL-3.0-or-later with upstream's licence exception (LICENSE, LICENSE-EXCEPTION.md at the pin).
+Adapted by Kenshi: Crossroads for v0.1.0-alpha.1 (2026-12-02); record: docs/release/v0.1.0-alpha.1-terrain-barrier.md.
+
+The defect, at the pin: the terrain's resolved colour needs a target of its own at the render size ("post terrain resolve", RGBA32F, one of
+the opaque scene's transient aliased images). PostProcess.TerrainResolveTargets makes it when it is missing or of another size, and is called
+by WorldFrame.DrawSceneTerrain while the scene's dynamic rendering (opened by DrawSky) is still open. Making a transient aliased image while the
+frame is open records its acquire barrier (UNDEFINED -> GENERAL, GpuContext.CreateTexture -> TransientImagePool.RecordAcquireBarrier) on
+the frame's command buffer at once: inside the rendering. Vulkan forbids that (VUID-vkCmdPipelineBarrier2-None-09553, -None-09554,
+-oldLayout-01181); what a driver does with it is undefined. It happens in the first world frame and after every render-size change.
+
+The correction, as upstream's: the target is made before the scene's pass opens and before the opaque scene's aliasing phase begins
+(PostProcess.MakeTerrainResolveTargets, called by WorldFrame.DrawSky under the gate DrawSceneTerrain uses), so its acquire barrier is recorded
+outside any rendering; TerrainResolveTargets then finds it made (upstream's Sized helper, which makes nothing when the size matches).
+
+Same as upstream: where the target is made (DrawSky, after RecordInteriorMask, before BeginTransientPhase(OpaqueScene)), the Sized helper
+(verbatim), the format, name, sampling and transient lifetime, and TerrainResolveTargets still calling Sized.
+Differs, because the pin's architecture differs:
+- at the pin the resolve's targets are PostProcess's own (internal methods called through the concrete type, gated by
+  `f.Gpu.Post is Post.PostProcess`), not IWorldPostChain's: no interface member is added, and the gate in DrawSky is DrawSceneTerrain's;
+- the pin has no relief pass (upstream's relief targets, ReleaseReliefTargets, TerrainResolveIndices, ReliefPassWanted are later upstream
+  work) and no Metal terrain resolve (upstream's empty MetalPostChain.MakeTerrainResolveTargets is not needed);
+- upstream's docs/render-terrain.md hunk is left out (src/ only, as with the other stored upstream corrections).
+No other behaviour changes: the same target is made in the same frame at the same size; only the point in the frame's commands where its
+acquire barrier is recorded moves, from inside the scene's rendering to before it.
+---
+ src/Meitou.Game/Rendering/Frame/WorldFrame.Draw.cs |  9 +++--
+ .../Rendering/Post/PostProcess.TerrainResolve.cs   | 43 ++++++++++++++++------
+ 2 files changed, 37 insertions(+), 15 deletions(-)
+
+diff --git a/src/Meitou.Game/Rendering/Frame/WorldFrame.Draw.cs b/src/Meitou.Game/Rendering/Frame/WorldFrame.Draw.cs
+index d0973e59f14eb948561277863db113f9c75f62f8..a03627077d1a08529f7c7dfb955de9bb5a6ac96c 100644
+--- a/src/Meitou.Game/Rendering/Frame/WorldFrame.Draw.cs
++++ b/src/Meitou.Game/Rendering/Frame/WorldFrame.Draw.cs
+@@ -976,6 +976,9 @@ static partial class WorldFrame
+         else gpu.Sky.PrepareClouds(skyProjection, f.RenderWidth, f.RenderHeight, gpu.Sky.Eye, fogVolumes: gpu.FogVolumes is { UsedData: > 0 });
+ 
+         RecordInteriorMask(ref f);
++
++        // The terrain's resolved colour's target (DrawSceneTerrain) is made outside the scene's pass, as the gate there asks for it.
++        if (TerrainLateColour.Enabled && gpu.Post is Post.PostProcess resolving) resolving.MakeTerrainResolveTargets();
+         post.Context.BeginTransientPhase(TransientPhase.OpaqueScene);
+ 
+         // Alpha 0: no character (the SSAO mask).
+@@ -1233,9 +1236,9 @@ static partial class WorldFrame
+         terrain.FogCull = f.Gpu.FogVolumes;
+         terrain.InteriorCut = f.Gpu.InteriorMask;
+ 
+-        // The resolved colour (PostProcess.TerrainResolveTargets): the patches' prepass in a pass of its own, into the scene's depth (cleared by
+-        // the scene's pass, which closes for it) and the target that holds the resolve's inputs; DrawSceneLate then shades the patches over the
+-        // picture.
++        // The resolved colour (PostProcess.TerrainResolveTargets, its target made by DrawSky before the scene's pass opened): the patches' prepass in
++        // a pass of its own, into the scene's depth (cleared by the scene's pass, which closes for it) and the target that holds the resolve's inputs;
++        // DrawSceneLate then shades the patches over the picture.
+         f.TerrainColour = null;
+         if (TerrainLateColour.Enabled && f.Gpu.Post is Post.PostProcess resolving
+             && resolving.TerrainResolveTargets(out var prepass, out var colour, out var inputs))
+diff --git a/src/Meitou.Game/Rendering/Post/PostProcess.TerrainResolve.cs b/src/Meitou.Game/Rendering/Post/PostProcess.TerrainResolve.cs
+index b87337ac6b24140a076b10aaddc282e673b779e0..5ccbd5e8c135fcca47dfc2fa8471645b729936c5 100644
+--- a/src/Meitou.Game/Rendering/Post/PostProcess.TerrainResolve.cs
++++ b/src/Meitou.Game/Rendering/Post/PostProcess.TerrainResolve.cs
+@@ -28,24 +28,28 @@ public sealed partial class PostProcess
+     public static bool TerrainResolve { get; set; } = Environment.GetEnvironmentVariable("MEITOU_TERRAIN_RESOLVE") != "0";
+ 
+     /// <summary>
+-    /// This frame's targets for the resolved colour (after <see cref="BeginScene"/>): the prepass's (its own colour target, the scene's depth), the
+-    /// colour pass's (the scene's colour targets, no depth) and the bindless indices of what the colour pass reads. False: the terrain draws its
+-    /// colour over its patches.
++    /// Makes this frame's target for the resolved colour before the scene's pass opens (and before the opaque scene's aliasing phase begins): a
++    /// target made in <see cref="Sized"/> records its aliasing barrier on the frame's commands, which may not go inside a rendering;
++    /// <see cref="TerrainResolveTargets"/> then finds it made.
++    /// </summary>
++    internal void MakeTerrainResolveTargets()
++    {
++        if (!TerrainResolve || _sceneColour is null || _sceneDepth is null) return;
++
++        Sized(ref _terrainResolve, InternalFormat.Rgba32F, "post terrain resolve");
++    }
++
++    /// <summary>
++    /// This frame's targets for the resolved colour (after <see cref="BeginScene"/>; made by <see cref="MakeTerrainResolveTargets"/>): the
++    /// prepass's (its own colour target, the scene's depth), the colour pass's (the scene's colour targets, no depth) and the bindless indices of
++    /// what the colour pass reads. False: the terrain draws its colour over its patches.
+     /// </summary>
+     internal bool TerrainResolveTargets(out PassTargets prepass, out PassTargets colour, out (uint G, uint Depth) inputs)
+     {
+         (prepass, colour, inputs) = (null!, null!, default);
+         if (!TerrainResolve || _sceneColour is not { } sceneColour || _sceneDepth is not { } sceneDepth) return false;
+ 
+-        if (_terrainResolve is null || _terrainResolve.Width != _width || _terrainResolve.Height != _height)
+-        {
+-            _terrainResolve?.Texture.Dispose();   // released after the frames in flight
+-            using var batch = Gpu.Uploads.Begin();
+-            _terrainResolve = Make(batch, _width, _height, InternalFormat.Rgba32F, TextureMinFilter.Nearest, "post terrain resolve",
+-                transient: TransientLifetime.Single(TransientPhase.OpaqueScene));
+-        }
+-
+-        var held = _terrainResolve;
++        var held = Sized(ref _terrainResolve, InternalFormat.Rgba32F, "post terrain resolve");
+         inputs = (Bound(ref _terrainResolveBound, held), Bound(ref _terrainDepthBound, sceneDepth));
+         prepass = PassTargets.Of(held.Texture, sceneDepth.Texture);
+         colour = PassTargets.Of(sceneColour.Texture, null, GiAlbedoTarget, TracedTermTarget);
+@@ -53,6 +57,21 @@ public sealed partial class PostProcess
+         return true;
+     }
+ 
++    /// <summary>
++    /// <paramref name="target"/>, made anew in <paramref name="format"/> at the render size when missing or of another size; one of the opaque scene's
++    /// transients.
++    /// </summary>
++    Target2D Sized(ref Target2D? target, InternalFormat format, string name)
++    {
++        if (target is not null && target.Width == _width && target.Height == _height) return target;
++
++        target?.Texture.Dispose();   // released after the frames in flight
++        using var batch = Gpu.Uploads.Begin();
++        target = Make(batch, _width, _height, format, TextureMinFilter.Nearest, name, transient: TransientLifetime.Single(TransientPhase.OpaqueScene));
++
++        return target;
++    }
++
+     /// <summary>
+     /// The bindless index of a target, registered again when the target was made anew.
+     /// </summary>

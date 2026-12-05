@@ -1,0 +1,312 @@
+diff --git a/src/Meitou.Simulation/Navigation/NavBuildSettings.cs b/src/Meitou.Simulation/Navigation/NavBuildSettings.cs
+index 517a7dc..9f748ef 100644
+--- a/src/Meitou.Simulation/Navigation/NavBuildSettings.cs
++++ b/src/Meitou.Simulation/Navigation/NavBuildSettings.cs
+@@ -104,4 +104,15 @@ internal sealed class NavBuildTimes
+     /// Milliseconds spent on the building interiors (gather, build, join); included in <see cref="Total"/>.
+     /// </summary>
+     public double Interiors;
++
++    /// <summary>
++    /// Crossroads (C11 A7): tiles of the zone and of its interiors that DotRecast refused in every partition, left without polygons, and what refused
++    /// each (NavTileBuilder.PartitionRegions).
++    /// </summary>
++    public int RefusedTiles;
++
++    /// <summary>
++    /// See <see cref="RefusedTiles"/>.
++    /// </summary>
++    public List<string> Refusals = [];
+ }
+diff --git a/src/Meitou.Simulation/Navigation/NavMeshPipeline.cs b/src/Meitou.Simulation/Navigation/NavMeshPipeline.cs
+index d0590ab..48275c4 100644
+--- a/src/Meitou.Simulation/Navigation/NavMeshPipeline.cs
++++ b/src/Meitou.Simulation/Navigation/NavMeshPipeline.cs
+@@ -46,11 +46,19 @@ internal static class NavMeshPipeline
+         // has few polygons to save.
+         var geometries = GatherInteriors(gatherer, geometry, settings);
+         var built = new ZoneNavMesh[geometries.Count];
++        var interiorTimes = new NavBuildTimes[geometries.Count];
+         Parallel.For(0, geometries.Count, NavBuildScheduler.Options(Environment.ProcessorCount - 1), i =>
+         {
+-            built[i] = ZoneNavMeshBuilder.Build(geometries[i], InteriorSettings(settings, geometries[i]), out _);
++            built[i] = ZoneNavMeshBuilder.Build(geometries[i], InteriorSettings(settings, geometries[i]), out interiorTimes[i]);
+             built[i].Surfaces = new NavSurfaces(NavSurfaces.From(geometries[i], geometries[i].ZoneMin, geometries[i].ZoneMax));
+         });
++
++        // Crossroads (C11 A7): an interior's refused tiles are the zone's too.
++        foreach (var t in interiorTimes)
++        {
++            times.RefusedTiles += t.RefusedTiles;
++            times.Refusals.AddRange(t.Refusals);
++        }
+         if (log is not null)
+         {
+             for (int i = 0; i < built.Length; i++)
+diff --git a/src/Meitou.Simulation/Navigation/NavMeshService.cs b/src/Meitou.Simulation/Navigation/NavMeshService.cs
+index ee070fb..bcab6bb 100644
+--- a/src/Meitou.Simulation/Navigation/NavMeshService.cs
++++ b/src/Meitou.Simulation/Navigation/NavMeshService.cs
+@@ -70,6 +70,16 @@ internal sealed class NavMeshService : IDisposable
+     /// </summary>
+     readonly ConcurrentDictionary<ZoneCoordinate, TaskCompletionSource<NavZoneReady>> _pending = new();
+     /// <summary>
++    /// Crossroads (C11 A7): the loaded zones whose last build left tiles without polygons (DotRecast refused every partition), with what refused
++    /// each; a zone built whole is not in it.
++    /// </summary>
++    readonly ConcurrentDictionary<ZoneCoordinate, string[]> _refused = new();
++
++    /// <summary>
++    /// See <see cref="_refused"/>: read by a host to report a zone that went live with tiles left out.
++    /// </summary>
++    internal IReadOnlyDictionary<ZoneCoordinate, string[]> RefusedTiles => _refused;
++    /// <summary>
+     /// The worker thread that loads and builds the queued zones (<see cref="Work"/>), below normal priority.
+     /// </summary>
+     readonly Thread _worker;
+@@ -309,17 +319,30 @@ internal sealed class NavMeshService : IDisposable
+ 
+                     // Pruned by the zone's own seeds only, so the cached mesh does not depend on which neighbours were loaded (ZoneKeptClosure
+                     // joins them).
+-                    mesh = NavMeshPipeline.BuildZone(gatherer, geometry, BuildSettings, out _);
++                    mesh = NavMeshPipeline.BuildZone(gatherer, geometry, BuildSettings, out var times);
+                     origin = NavMeshOrigin.Built;
+-                    try
++
++                    // Crossroads (C11 A7): tiles left without polygons are reported, not dropped silently, and such a mesh is not cached, so every
++                    // load builds it again and reports it again.
++                    if (times.RefusedTiles > 0)
+                     {
+-                        Cache.Save(mesh, hash, settingsHash);
++                        _refused[zone] = [.. times.Refusals];
++                        Console.Error.WriteLine($"nav       zone {zone.X}.{zone.Y}: {times.RefusedTiles} tile(s) left without polygons, DotRecast refused every partition: {string.Join("; ", times.Refusals)}");
+                     }
+-                    catch (IOException)
++                    else
+                     {
+-                        // A read-only or full disk only costs the next build.
++                        _refused.TryRemove(zone, out _);
++                        try
++                        {
++                            Cache.Save(mesh, hash, settingsHash);
++                        }
++                        catch (IOException)
++                        {
++                            // A read-only or full disk only costs the next build.
++                        }
+                     }
+                 }
++                else _refused.TryRemove(zone, out _);
+ 
+                 mesh.Terrain = gatherer.ZoneHeights(zone);
+                 int polygons;
+diff --git a/src/Meitou.Simulation/Navigation/NavSystem.cs b/src/Meitou.Simulation/Navigation/NavSystem.cs
+index 6e1f323..6d1a12d 100644
+--- a/src/Meitou.Simulation/Navigation/NavSystem.cs
++++ b/src/Meitou.Simulation/Navigation/NavSystem.cs
+@@ -102,6 +102,11 @@ public sealed class NavSystem : IDisposable
+     /// </summary>
+     public Task<NavZoneReady> LoadZone(ZoneCoordinate zone) => _service.Request(zone);
+ 
++    /// <summary>
++    /// Crossroads (C11 A7): the loaded zones whose build left tiles without polygons, with what refused each (<see cref="NavMeshService.RefusedTiles"/>).
++    /// </summary>
++    internal IReadOnlyDictionary<ZoneCoordinate, string[]> RefusedTiles => _service.RefusedTiles;
++
+     /// <summary>
+     /// Has the builder serve the asked-for zones in the order <paramref name="world"/>'s player characters reach them: those their paths enter,
+     /// nearest along the path first, then the others by distance (<see cref="NavBuildQueue"/>). Call between ticks.
+diff --git a/src/Meitou.Simulation/Navigation/NavTileBuilder.cs b/src/Meitou.Simulation/Navigation/NavTileBuilder.cs
+index c52419a..efae2bf 100644
+--- a/src/Meitou.Simulation/Navigation/NavTileBuilder.cs
++++ b/src/Meitou.Simulation/Navigation/NavTileBuilder.cs
+@@ -20,8 +20,26 @@ internal static class NavTileBuilder
+         /// Ticks per phase.
+         /// </summary>
+         public long Raster, Compact, Regions, Contours, Mesh, Detail;
++
++        /// <summary>
++        /// Crossroads (C11 A7): the tiles DotRecast refused monotone too, left without polygons (<see cref="PartitionRegions"/>), and for each the
++        /// tile's corner and the exception: recorded, never dropped silently.
++        /// </summary>
++        public int Refused;
++
++        /// <summary>
++        /// See <see cref="Refused"/>.
++        /// </summary>
++        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Refusals = new();
+     }
+ 
++    /// <summary>
++    /// Crossroads (C11 A7), a test seam: a tile whose corner this returns true for has its contours refused as DotRecast refuses some (it throws in
++    /// their build), in every partition, so the refusal's record and reporting can be checked without the geometry that makes DotRecast throw.
++    /// Null in every game and host; set only by test assemblies.
++    /// </summary>
++    internal static Func<float, float, bool>? RefuseForTest;
++
+     /// <summary>
+     /// Cells of the neighbouring tiles rasterised round each tile (Recast's borderSize; engine choice: its usual walkable radius + 3, radius 0 here).
+     /// </summary>
+@@ -73,8 +91,14 @@ internal static class NavTileBuilder
+         var steps = NavSideSteps.Find(chf, g.Ground);
+ 
+         long t2 = Stopwatch.GetTimestamp();
+-        var result = Partition(ctx, chf, s, ticks, steps);
++        var result = Partition(ctx, chf, s, ticks, steps, x0, z0, out var refusal);
+         long t5 = Stopwatch.GetTimestamp();
++        if (refusal is not null)
++        {
++            var e = refusal.GetBaseException();
++            Interlocked.Increment(ref ticks.Refused);
++            ticks.Refusals.Enqueue($"tile at ({x0:0}, {z0:0}): {e.GetType().Name}: {e.Message}");
++        }
+         detail = result is null ? null : NavPolygonHeights.Sample(result, chf, TileBorderCells);
+         long t6 = Stopwatch.GetTimestamp();
+ 
+@@ -152,10 +176,11 @@ internal static class NavTileBuilder
+     /// The tile's polygons (<see cref="PartitionRegions"/>); when they still leave part of its contours uncovered, the regions are outlined again
+     /// more finely (<see cref="OutlineAgain"/>).
+     /// </summary>
+-    static RcPolyMesh? Partition(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, List<NavSideSteps.StepLink> steps)
++    static RcPolyMesh? Partition(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, List<NavSideSteps.StepLink> steps,
++        float x0, float z0, out Exception? refusal)
+     {
+-        var mesh = PartitionRegions(ctx, chf, s, ticks, steps, out long uncovered);
+-        return uncovered > 0 ? OutlineAgain(ctx, chf, s, ticks, mesh!, uncovered) : mesh;
++        var mesh = PartitionRegions(ctx, chf, s, ticks, steps, x0, z0, out long uncovered, out refusal);
++        return uncovered > 0 ? OutlineAgain(ctx, chf, s, ticks, mesh!, uncovered, x0, z0) : mesh;
+     }
+ 
+     /// <summary>
+@@ -164,17 +189,19 @@ internal static class NavTileBuilder
+     /// about (a region winding round a hole with two outlines, an outline simplified into a bad one), and throws on some polygon steps (a vertex
+     /// removal whose hole has fewer than three corners: its triangulation indexes a third one): such a tile is partitioned monotone. So is a
+     /// tile whose watershed polygons leave part of its contours uncovered, when the monotone ones leave less (docs/game/pathfinding.md, "Search
+-    /// cost", uncovered contours). A tile refused monotone too is left without polygons rather than failing the zone's build. The field keeps
+-    /// the regions of the mesh answered; <paramref name="uncovered"/> is what that mesh leaves uncovered.
++    /// cost", uncovered contours). A tile refused monotone too is left without polygons rather than failing the zone's build, and
++    /// <paramref name="refusal"/> is DotRecast's exception (Crossroads, C11 A7: recorded and reported by the build, not dropped silently). The field
++    /// keeps the regions of the mesh answered; <paramref name="uncovered"/> is what that mesh leaves uncovered.
+     /// </summary>
+     static RcPolyMesh? PartitionRegions(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks,
+-        List<NavSideSteps.StepLink> steps, out long uncovered)
++        List<NavSideSteps.StepLink> steps, float x0, float z0, out long uncovered, out Exception? refusal)
+     {
+-        if (s.Watershed && TryPartition(ctx, chf, s, ticks, steps, watershed: true, out var mesh, out uncovered))
++        refusal = null;
++        if (s.Watershed && TryPartition(ctx, chf, s, ticks, steps, watershed: true, x0, z0, out var mesh, out uncovered, out _))
+         {
+             if (uncovered <= 0) return mesh;
+ 
+-            bool built = TryPartition(ctx, chf, s, ticks, steps, watershed: false, out var monotone, out long monotoneUncovered);
++            bool built = TryPartition(ctx, chf, s, ticks, steps, watershed: false, x0, z0, out var monotone, out long monotoneUncovered, out _);
+             if (built && monotoneUncovered < uncovered)
+             {
+                 uncovered = monotoneUncovered;
+@@ -182,20 +209,21 @@ internal static class NavTileBuilder
+             }
+ 
+             // The heights are sampled by the field's regions, so the watershed ones are built again.
+-            TryPartition(ctx, chf, s, ticks, steps, watershed: true, out mesh, out uncovered);
++            TryPartition(ctx, chf, s, ticks, steps, watershed: true, x0, z0, out mesh, out uncovered, out _);
+             return mesh;
+         }
+ 
+-        // Refused monotone too: the tile is left without polygons rather than failing the zone's build.
+-        return TryPartition(ctx, chf, s, ticks, steps, watershed: false, out mesh, out uncovered) ? mesh : null;
++        // Refused monotone too: the tile is left without polygons rather than failing the zone's build, with DotRecast's exception as the refusal.
++        return TryPartition(ctx, chf, s, ticks, steps, watershed: false, x0, z0, out mesh, out uncovered, out refusal) ? mesh : null;
+     }
+ 
+     /// <summary>
+     /// Builds the regions (watershed or monotone), the contours and the polygons, and twice the area in square cells of the contours the polygons
+-    /// leave uncovered (<see cref="NavUncoveredArea"/>); false when DotRecast refused the contours or the polygons.
++    /// leave uncovered (<see cref="NavUncoveredArea"/>); false when DotRecast refused the contours or the polygons (its exception in
++    /// <paramref name="error"/>).
+     /// </summary>
+     static bool TryPartition(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, List<NavSideSteps.StepLink> steps,
+-        bool watershed, out RcPolyMesh? mesh, out long uncovered)
++        bool watershed, float x0, float z0, out RcPolyMesh? mesh, out long uncovered, out Exception? error)
+     {
+         long t0 = Stopwatch.GetTimestamp();
+         NavSideSteps.Cut(chf, steps);
+@@ -204,7 +232,7 @@ internal static class NavTileBuilder
+         NavSideSteps.Relink(chf, steps);
+         Interlocked.Add(ref ticks.Regions, Stopwatch.GetTimestamp() - t0);
+ 
+-        return TryOutline(ctx, chf, s, ticks, s.MaxSimplificationError, out mesh, out uncovered);
++        return TryOutline(ctx, chf, s, ticks, s.MaxSimplificationError, x0, z0, out mesh, out uncovered, out error);
+     }
+ 
+     /// <summary>
+@@ -213,13 +241,14 @@ internal static class NavTileBuilder
+     /// less than <paramref name="uncovered"/>. A simplified outline of a slit between two arms of one region (a ramp's side beside the ground it
+     /// rises from) can cross itself, and its triangulation then stops short.
+     /// </summary>
+-    static RcPolyMesh OutlineAgain(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, RcPolyMesh mesh, long uncovered)
++    static RcPolyMesh OutlineAgain(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, RcPolyMesh mesh, long uncovered,
++        float x0, float z0)
+     {
+         int most = mesh.npolys * FinerOutlineGrowth;
+         var best = mesh;
+         foreach (float fraction in FinerOutlines)
+         {
+-            if (!TryOutline(ctx, chf, s, ticks, s.MaxSimplificationError * fraction, out var finer, out long finerUncovered)) continue;
++            if (!TryOutline(ctx, chf, s, ticks, s.MaxSimplificationError * fraction, x0, z0, out var finer, out long finerUncovered, out _)) continue;
+ 
+             // The polygons grow as the error falls (Observed in the six tiles of the doc), so no finer outline is within the bound either.
+             if (finer is null || finer.npolys > most) break;
+@@ -236,21 +265,25 @@ internal static class NavTileBuilder
+ 
+     /// <summary>
+     /// Builds the contours of the field's regions with <paramref name="maxError"/> and their polygons, and twice the area in square cells of the
+-    /// contours the polygons leave uncovered (<see cref="NavUncoveredArea"/>); false when DotRecast refused the contours or the polygons.
++    /// contours the polygons leave uncovered (<see cref="NavUncoveredArea"/>); false when DotRecast refused the contours or the polygons (its exception
++    /// in <paramref name="error"/>).
+     /// </summary>
+-    static bool TryOutline(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, float maxError, out RcPolyMesh? mesh,
+-        out long uncovered)
++    static bool TryOutline(RcContext ctx, RcCompactHeightfield chf, NavBuildSettings s, TileTicks ticks, float maxError, float x0, float z0,
++        out RcPolyMesh? mesh, out long uncovered, out Exception? error)
+     {
+         mesh = null;
+         uncovered = 0;
++        error = null;
+         long t1 = Stopwatch.GetTimestamp();
+         RcContourSet contours;
+         try
+         {
++            if (RefuseForTest?.Invoke(x0, z0) == true) throw new InvalidOperationException("contours refused (test seam)");
+             contours = RcContours.BuildContours(ctx, chf, maxError, s.MaxEdgeLength, 1);
+         }
+-        catch (Exception)
++        catch (Exception e)
+         {
++            error = e;
+             return false;
+         }
+ 
+@@ -262,8 +295,9 @@ internal static class NavTileBuilder
+         {
+             mesh = contours.conts.Count == 0 ? null : RcMeshs.BuildPolyMesh(ctx, contours, ZoneNavMesh.MaxVerticesPerPolygon);
+         }
+-        catch (Exception)
++        catch (Exception e)
+         {
++            error = e;
+             return false;
+         }
+ 
+diff --git a/src/Meitou.Simulation/Navigation/ZoneNavMeshBuilder.cs b/src/Meitou.Simulation/Navigation/ZoneNavMeshBuilder.cs
+index b3e99cf..18020dd 100644
+--- a/src/Meitou.Simulation/Navigation/ZoneNavMeshBuilder.cs
++++ b/src/Meitou.Simulation/Navigation/ZoneNavMeshBuilder.cs
+@@ -248,6 +248,8 @@ internal static class ZoneNavMeshBuilder
+         times.CpuContours = ticks.Contours * ms;
+         times.CpuMesh = ticks.Mesh * ms;
+         times.CpuDetail = ticks.Detail * ms;
++        times.RefusedTiles += ticks.Refused;
++        times.Refusals.AddRange(ticks.Refusals);   // Crossroads (C11 A7)
+         return (meshes, details);
+     }
+ 

@@ -1,0 +1,53 @@
+<Project>
+  <!-- FG1 slice. Applied to the unmodified pinned projects (tools/meitou-pin.json) by tools/play.ps1 (CustomAfterMicrosoftCommonTargets).
+       The upstream checkout is never edited: touched files are replaced by patched copies under build/play/patched. This list names every
+       file the stored diffs touch (play.ps1 checks the count). -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Meitou.Simulation'">
+    <Compile Remove="CharacterTable.cs;Dialogue/DialogueSystem.Recruit.cs;Population/PopulationRoaming.cs;Population/PopulationSystem.cs;Saving/SaveCapture.cs;Saving/SaveLoader.cs;Saving/SavedPopulation.cs;Movement/MovementSystem.cs;Movement/MovementSystem.Splice.cs;Population/PopulationCampaigns.cs;Population/PopulationHomeless.cs;Population/PopulationPools.cs;Bodies/BodySystem.cs;Kidnap/CaptiveSystem.cs;Production/CorpseDisposal.cs;Navigation/NavWorld.cs;Navigation/ZoneNavMesh.cs;Ragdolls/RagdollSystem.cs;Saving/SaveCapture.Wild.cs;Ai/AiSystem.cs;Ai/Blackboard.cs;Navigation/NavmeshWalkability.cs;Navigation/NavTileBuilder.cs;Navigation/NavBuildSettings.cs;Navigation/ZoneNavMeshBuilder.cs;Navigation/NavMeshPipeline.cs;Navigation/NavMeshService.cs;Navigation/NavSystem.cs;Locks/Fixtures.cs" />
+    <Compile Include="$(CrossroadsPlayPatched)/src/Meitou.Simulation/**/*.cs" LinkBase="CrossroadsPatched" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Crossroads.Replica/Identity/*.cs" LinkBase="CrossroadsIdentity" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Crossroads.Replica/Durability/*.cs" LinkBase="CrossroadsDurability" />
+    <InternalsVisibleTo Include="Crossroads.World" />
+    <InternalsVisibleTo Include="MeitouClient" />
+    <!-- C11 A6: the GF checks build synthetic navmesh zones (tests/Crossroads.PlayEndToEnd/GoalFace.cs; tools/gf-baseline.ps1's runner). Test assemblies only. -->
+    <InternalsVisibleTo Include="Crossroads.PlayEndToEnd" />
+    <InternalsVisibleTo Include="Crossroads.GoalFaceBaseline" />
+    <!-- C11 A7: tools/engine-ab.ps1's runner (the OL and GF checks against the engine without one stored diff). Test assemblies only. -->
+    <InternalsVisibleTo Include="Crossroads.EngineAb" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Meitou.Game'">
+    <!-- Release preparation: the game project's patched and replaced files (the blocked-file message diff; Crossroads' own high-cloud pattern,
+         tools/meitou-pin.json "replacements"; upstream's transient-image retirement, PR #1561, backported; upstream's terrain-resolve barrier
+         correction 51f2ebcfb, adapted). As for Meitou.Simulation, every file under the patched folder replaces its upstream original. -->
+    <Compile Remove="Host/GameConsole.cs;Rendering/Sky/HighClouds.cs;Rendering/Gpu/Core/TransientImagePool.cs;Rendering/Gpu/Core/VulkanDevice.cs;Rendering/Frame/WorldFrame.Draw.cs;Rendering/Post/PostProcess.TerrainResolve.cs" />
+    <Compile Include="$(CrossroadsPlayPatched)/src/Meitou.Game/**/*.cs" LinkBase="CrossroadsPatched" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Crossroads.Replica/Client/**/*.cs" LinkBase="CrossroadsReplica" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Crossroads.Protocol/Messages.cs" Link="CrossroadsReplica/Messages.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Crossroads.Replica/Shared/**/*.cs" LinkBase="CrossroadsShared" />
+    <!-- C11 assignment 5: the main menu's artwork and typeface, beside the client (crossroads/menu, crossroads/fonts with its OFL licence), in the
+         workspace build and in the kit alike. The flattened reference image (assets/menu/reference) is a design reference only: never shipped. -->
+    <None Include="$(MSBuildThisFileDirectory)../assets/menu/crossroads-*.png" Link="crossroads/menu/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(MSBuildThisFileDirectory)../assets/fonts/cinzel/Cinzel-VariableFont_wght.ttf;$(MSBuildThisFileDirectory)../assets/fonts/cinzel/OFL.txt;$(MSBuildThisFileDirectory)../assets/fonts/cinzel/SOURCE.md"
+          Link="crossroads/fonts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Release preparation: two images upstream embeds in the game are left out of every Crossroads client: Lo-Fi Games' Kenshi wordmark (artwork
+       and trademark, not GPL; Meitou's own title draws plain lettering without it, TitleLogo.Load) and a screenshot of a third party's chat message
+       under a settings row (no licence; the row shows no picture without it, SettingsMenuArt.EnsureLuckyrenImage). Removed by logical name, after
+       the upstream project has added them. -->
+  <Target Name="CrossroadsLeaveOutUpstreamImages" BeforeTargets="PrepareForBuild;PrepareResourceNames" Condition="'$(MSBuildProjectName)' == 'Meitou.Game'">
+    <ItemGroup>
+      <EmbeddedResource Remove="@(EmbeddedResource)" Condition="'%(EmbeddedResource.LogicalName)' == 'kenshi-logo.png' or '%(EmbeddedResource.LogicalName)' == 'luckyren-mode.png'" />
+    </ItemGroup>
+  </Target>
+  <!-- C11 assignment 2: a private kit's build id (tools/play.ps1 kit), read by BuildIdentity in the host and the client. Workspace builds have none ("dev"). -->
+  <ItemGroup Condition="'$(CrossroadsBuild)' != '' and ('$(MSBuildProjectName)' == 'Meitou.Game' or '$(MSBuildProjectName)' == 'Crossroads.World')">
+    <AssemblyMetadata Include="CrossroadsBuild" Value="$(CrossroadsBuild)" />
+  </ItemGroup>
+  <!-- Release preparation: a kit's Crossroads commit, and a release kit's identity (tools/release.json, tools/play.ps1 kit release), read by BuildIdentity. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Meitou.Game' or '$(MSBuildProjectName)' == 'Crossroads.World'">
+    <AssemblyMetadata Include="CrossroadsCommit" Value="$(CrossroadsCommit)" Condition="'$(CrossroadsCommit)' != ''" />
+    <AssemblyMetadata Include="CrossroadsRelease" Value="$(CrossroadsRelease)" Condition="'$(CrossroadsRelease)' != ''" />
+    <AssemblyMetadata Include="CrossroadsClassification" Value="$(CrossroadsClassification)" Condition="'$(CrossroadsRelease)' != ''" />
+    <AssemblyMetadata Include="CrossroadsDeveloper" Value="$(CrossroadsDeveloper)" Condition="'$(CrossroadsRelease)' != ''" />
+  </ItemGroup>
+</Project>

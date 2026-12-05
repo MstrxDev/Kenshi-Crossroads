@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- FG1 slice: headless host for a real Kenshi world on the pinned stable Meitou release (v0.17.2).
+       Built only through tools/play.ps1, which supplies MeitouRoot and the injected identity/durability sources. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Crossroads.Play</RootNamespace>
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <TieredPGO>false</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Crossroads.Protocol/Crossroads.Protocol.csproj" />
+    <ProjectReference Include="$(MeitouRoot)/src/Meitou.Simulation/Meitou.Simulation.csproj" />
+    <Compile Include="../Crossroads.Replica/Shared/**/*.cs" LinkBase="Shared" />
+  </ItemGroup>
+</Project>

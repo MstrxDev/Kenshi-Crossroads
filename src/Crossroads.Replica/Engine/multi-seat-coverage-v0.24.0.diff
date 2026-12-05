@@ -1,0 +1,308 @@
+diff --git a/src/Meitou.Simulation/Population/PopulationCampaigns.cs b/src/Meitou.Simulation/Population/PopulationCampaigns.cs
+index a716a83..5944a35 100644
+--- a/src/Meitou.Simulation/Population/PopulationCampaigns.cs
++++ b/src/Meitou.Simulation/Population/PopulationCampaigns.cs
+@@ -1982,12 +1982,15 @@ public sealed partial class PopulationSystem : IStateHashed
+ 
+     /// <summary>
+     /// The announcement's conditions (task 129, <c>FUN_140354990</c>): the leader within 2500 of the camera and a member of the target faction
+-    /// within 2500 of the leader.
++    /// within 2500 of the leader. Crossroads FG5: within 2500 of any camera (<see cref="Eyes"/>).
+     /// </summary>
+     bool AnnouncementHeard(World world, CampaignInstance inst, Vector2 at)
+     {
+-        if (inst.Enemy < 0 || _focus is not { } camera) return false;
+-        if (Vector2.DistanceSquared(at, new Vector2(camera.X, camera.Z)) > AnnounceRange * AnnounceRange) return false;
++        if (inst.Enemy < 0) return false;
++        bool heard = false;
++        foreach (var camera in Eyes(world))
++            heard |= Vector2.DistanceSquared(at, new Vector2(camera.X, camera.Z)) <= AnnounceRange * AnnounceRange;
++        if (!heard) return false;
+ 
+         var table = world.Characters;
+         for (int i = 0; i < table.Previous.Length; i++)
+diff --git a/src/Meitou.Simulation/Population/PopulationHomeless.cs b/src/Meitou.Simulation/Population/PopulationHomeless.cs
+index 2b4ef82..80a2605 100644
+--- a/src/Meitou.Simulation/Population/PopulationHomeless.cs
++++ b/src/Meitou.Simulation/Population/PopulationHomeless.cs
+@@ -551,8 +551,10 @@ public sealed partial class PopulationSystem
+         Dictionary<ZoneCoordinate, int> intactIn, HashSet<ZoneCoordinate> towns)
+     {
+         // The sector under the camera focus is never drawn (DAT_142135230, set every frame from the GameWorld +0x580 object's place); the focus as
+-        // RefreshZones takes it.
+-        ZoneCoordinate? view = (_focus ?? (this._players.Count > 0 ? this._players[0] : null)) is { } eye ? WorldLayout.ZoneOf(eye.X, eye.Z) : null;
++        // RefreshZones takes it. Crossroads FG5: with viewers, the sector under each of them at the last look (_viewZones).
++        ZoneCoordinate? view = Viewers is null && (_focus ?? (this._players.Count > 0 ? this._players[0] : null)) is { } eye
++            ? WorldLayout.ZoneOf(eye.X, eye.Z)
++            : null;
+         var weights = new float[sectors.Count];
+         for (int k = 0; k < sectors.Count; k++)
+         {
+@@ -565,7 +567,9 @@ public sealed partial class PopulationSystem
+ 
+             // A sector whose intact squads are at its share is drawn and passed over in the original; it never makes one. A town's sector and the one
+             // in view never enter the pick.
+-            weights[k] = intactIn.GetValueOrDefault(site.Zone) < share && !towns.Contains(site.Zone) && site.Zone != view ? w : 0;
++            weights[k] = intactIn.GetValueOrDefault(site.Zone) < share && !towns.Contains(site.Zone) && site.Zone != view && !_viewZones.Contains(site.Zone)
++                ? w
++                : 0;
+         }
+ 
+         return weights;
+diff --git a/src/Meitou.Simulation/Population/PopulationPools.cs b/src/Meitou.Simulation/Population/PopulationPools.cs
+index b88bd0c..d8c9940 100644
+--- a/src/Meitou.Simulation/Population/PopulationPools.cs
++++ b/src/Meitou.Simulation/Population/PopulationPools.cs
+@@ -816,11 +816,17 @@ public sealed partial class PopulationSystem
+ 
+     /// <summary>
+     /// Whether the camera focus (none: no test) is within sqrt(<see cref="NestFocusBlockSquared"/>) of the nest centre in 3D, the centre taken on
+-    /// the ground.
++    /// the ground. Crossroads FG5: any camera (<see cref="Eyes"/>).
+     /// </summary>
+-    bool FocusBlocksNest(World world, Vector2 centre) =>
+-        _focus is { } f
+-        && Vector3.DistanceSquared(f, new Vector3(centre.X, world.Walkability.GroundHeight(centre.X, centre.Y), centre.Y)) < NestFocusBlockSquared;
++    bool FocusBlocksNest(World world, Vector2 centre)
++    {
++        var eyes = Eyes(world);
++        if (eyes.Length == 0) return false;
++        var ground = new Vector3(centre.X, world.Walkability.GroundHeight(centre.X, centre.Y), centre.Y);
++        foreach (var f in eyes)
++            if (Vector3.DistanceSquared(f, ground) < NestFocusBlockSquared) return true;
++        return false;
++    }
+ 
+     /// <summary>
+     /// One nest a tick, in turn over every nest (<c>TownList::vfunc_4</c>'s nest cursor, <b>Verified</b>; the original's frame is the tick here):
+diff --git a/src/Meitou.Simulation/Population/PopulationSystem.cs b/src/Meitou.Simulation/Population/PopulationSystem.cs
+index adb053e..b91fdcf 100644
+--- a/src/Meitou.Simulation/Population/PopulationSystem.cs
++++ b/src/Meitou.Simulation/Population/PopulationSystem.cs
+@@ -95,6 +95,16 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+     /// </summary>
+     ZoneCoordinate? _loadCentre;
+ 
++    /// <summary>
++    /// Crossroads FG5: the centre zone of each viewer's own 3 x 3 block (<see cref="Viewers"/>), recentred as <see cref="_loadCentre"/> is; a viewer no
++    /// longer listed, or not alive, leaves its centre at the next look.
++    /// </summary>
++    readonly Dictionary<CharacterId, ZoneCoordinate> _viewerCentres = [];
++    /// <summary>
++    /// Crossroads FG5: the zones the viewers stood in at the last look (empty without <see cref="Viewers"/>), for the sector in view.
++    /// </summary>
++    readonly HashSet<ZoneCoordinate> _viewZones = [];
++
+     /// <summary>
+     /// The GAMESTATE_TOWN key of a town whose new residents are still to be made (the original makes them in the load that replaced the town, so it
+     /// writes none; the game ignores the key).
+@@ -272,6 +282,36 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+     /// The camera's focus of the last <see cref="FocusCommand"/> (null: none yet).
+     /// </summary>
+     public Vector3? Focus => _focus;
++
++    /// <summary>
++    /// Crossroads FG5 (one world, several players): the characters that are each a camera of their own; null, the default, is the stock single
++    /// camera (the <see cref="FocusCommand"/> focus). At every look each listed character that is alive asks for the 3 x 3 block round its own centre
++    /// zone, recentred by the stock rule (<see cref="ZoneActivation.RecentreDistance"/>) for each viewer apart, and everything else the camera focus
++    /// decides (the focus viewer of a discovery check, the sector in view, a nest's camera guard, a campaign announcement's listener) is asked of every
++    /// viewer. The blocks are united as any requests are (<see cref="Ask"/>): a zone two viewers ask for is loaded once. While a list is set the
++    /// <see cref="FocusCommand"/> focus moves no zones; an empty list asks for no camera block (the player's box and the towns keep theirs). Changed
++    /// live by the host between ticks.
++    /// </summary>
++    public IReadOnlyList<CharacterId>? Viewers { get; set; }
++
++    /// <summary>
++    /// Crossroads FG5: each viewer's block centre as of the last look (<see cref="Viewers"/>; empty without a list).
++    /// </summary>
++    public IReadOnlyDictionary<CharacterId, ZoneCoordinate> ViewerCentres => _viewerCentres;
++
++    /// <summary>
++    /// Crossroads FG5: where the cameras are now: each listed viewer alive (<see cref="Viewers"/>), else the <see cref="FocusCommand"/> focus if one
++    /// was told.
++    /// </summary>
++    Vector3[] Eyes(World world)
++    {
++        if (Viewers is not { } viewers) return _focus is { } f ? [f] : [];
++        var eyes = new List<Vector3>(viewers.Count);
++        foreach (var id in viewers)
++            if (world.Characters.IsAlive(id)) eyes.Add(world.Characters.Previous[id.Slot].Position);
++        return [.. eyes];
++    }
++
+     /// <summary>
+     /// The camera's load is under way, as the original shows its <c>Loading...</c> panel: from a move of the loaded block
+     /// (<see cref="Recentres"/>) until every requested zone is loaded (docs/game/game-loop.md "Loading pause").
+@@ -508,17 +548,21 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+     /// <summary>
+     /// The camera focus counts as one more viewer when it lies inside the zone grid (<c>FUN_14092f6b0</c>:166-173). Meitou's camera is unclamped, so
+     /// the original's pull-in is applied first: beyond <see cref="CameraReach"/> (XZ) of the nearest player character the focus is taken that far
+-    /// from it, toward the focus.
++    /// from it, toward the focus. Crossroads FG5: each camera (<see cref="Eyes"/>) counts, pulled in toward the nearest player character.
+     /// </summary>
+     void AddFocusViewer(World world)
+     {
+-        if (_focus is not { } f || _viewers.Count == 0) return;
+-        var at = new Vector2(f.X, f.Z);
+-        var nearest = _viewers.Select(v => v.At).MinBy(p => Vector2.DistanceSquared(p, at));
+-        float away = Vector2.Distance(nearest, at);
+-        if (away > CameraReach) at = nearest + (at - nearest) * (CameraReach / away);
+-        var zone = WorldLayout.ZoneOf(at.X, at.Y);
+-        if (zone.X is >= 0 and < WorldLayout.ZoneCount && zone.Y is >= 0 and < WorldLayout.ZoneCount) _viewers.Add((at, zone));
++        int players = _viewers.Count;
++        if (players == 0) return;
++        foreach (var f in Eyes(world))
++        {
++            var at = new Vector2(f.X, f.Z);
++            var nearest = _viewers.Take(players).Select(v => v.At).MinBy(p => Vector2.DistanceSquared(p, at));
++            float away = Vector2.Distance(nearest, at);
++            if (away > CameraReach) at = nearest + (at - nearest) * (CameraReach / away);
++            var zone = WorldLayout.ZoneOf(at.X, at.Y);
++            if (zone.X is >= 0 and < WorldLayout.ZoneCount && zone.Y is >= 0 and < WorldLayout.ZoneCount) _viewers.Add((at, zone));
++        }
+     }
+ 
+     /// <summary>
+@@ -618,20 +662,34 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+     /// <see cref="ZoneActivation.RecentreDistance"/> from the centre zone's middle on either axis; kept
+     /// <see cref="ZoneActivation.LoadedLingerSeconds"/> after), and the box round each player character (<see cref="ZoneActivation.Box"/>, a ring of
+     /// one more zone when Fast zone hopping is on; kept <see cref="ZoneActivation.BoxLingerSeconds"/> after). A zone stays loaded until the latest of
+-    /// its requests has run out.
++    /// its requests has run out. Crossroads FG5: <paramref name="camera"/> null is a host with <see cref="Viewers"/>, where every viewer alive asks
++    /// for the block round its own centre, recentred for each viewer apart; a viewer's block that moves starts a camera load as the stock one does.
+     /// </summary>
+-    void RefreshLoaded(World world, Vector3 camera)
++    void RefreshLoaded(World world, Vector3? camera)
+     {
+-        bool move = Recentres(camera);
+-        if (move) _loadCentre = WorldLayout.ZoneOf(camera.X, camera.Z);
+-        CameraLoading |= move;
+         long now = world.Tick;
+         long until = now + (long)Math.Ceiling(ZoneActivation.LoadedLingerSeconds * LingerSpeed(world) / world.TickSeconds);
+-        var centre = _loadCentre!.Value;
+-        for (int x = centre.X - 1; x <= centre.X + 1; x++)
++        if (camera is { } eye)
+         {
+-            for (int y = centre.Y - 1; y <= centre.Y + 1; y++)
+-                Ask(new ZoneCoordinate(x, y), until);
++            bool move = Recentres(eye);
++            if (move) _loadCentre = WorldLayout.ZoneOf(eye.X, eye.Z);
++            CameraLoading |= move;
++            AskBlock(_loadCentre!.Value, until);
++        }
++        else
++        {
++            var listed = new HashSet<CharacterId>();
++            foreach (var id in Viewers!)
++            {
++                if (!world.Characters.IsAlive(id) || !listed.Add(id)) continue;
++                var was = _viewerCentres.TryGetValue(id, out var c) ? c : (ZoneCoordinate?)null;
++                var centre = Recentre(was, world.Characters.Previous[id.Slot].Position);
++                CameraLoading |= was != centre;
++                _viewerCentres[id] = centre;
++                AskBlock(centre, until);
++            }
++
++            foreach (var id in _viewerCentres.Keys.Where(id => !listed.Contains(id)).ToList()) _viewerCentres.Remove(id);
+         }
+ 
+         long boxUntil = now + (long)Math.Ceiling(ZoneActivation.BoxLingerSeconds * LingerSpeed(world) / world.TickSeconds);
+@@ -669,6 +727,43 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+             || MathF.Abs(camera.X - ZoneActivation.CentreOf(c).X) > ZoneActivation.RecentreDistance
+             || MathF.Abs(camera.Z - ZoneActivation.CentreOf(c).Y) > ZoneActivation.RecentreDistance;
+ 
++    /// <summary>
++    /// Crossroads FG5: a viewer's block centre by the stock rule (<see cref="Recentres"/>): kept while the viewer is within
++    /// <see cref="ZoneActivation.RecentreDistance"/> of its middle on both axes, else moved to the viewer's zone.
++    /// </summary>
++    static ZoneCoordinate Recentre(ZoneCoordinate? centre, Vector3 camera) =>
++        centre is { } c && MathF.Abs(camera.X - ZoneActivation.CentreOf(c).X) <= ZoneActivation.RecentreDistance
++            && MathF.Abs(camera.Z - ZoneActivation.CentreOf(c).Y) <= ZoneActivation.RecentreDistance
++            ? c
++            : WorldLayout.ZoneOf(camera.X, camera.Z);
++
++    /// <summary>
++    /// Crossroads FG5: whether any listed viewer alive moves its block (<see cref="Recentre"/>), the multi-viewer form of <see cref="Recentres"/>.
++    /// </summary>
++    bool ViewersRecentre(World world)
++    {
++        foreach (var id in Viewers ?? [])
++        {
++            if (!world.Characters.IsAlive(id)) continue;
++            var was = _viewerCentres.TryGetValue(id, out var c) ? c : (ZoneCoordinate?)null;
++            if (Recentre(was, world.Characters.Previous[id.Slot].Position) != was) return true;
++        }
++
++        return false;
++    }
++
++    /// <summary>
++    /// Asks for the block of one zone each side round <paramref name="centre"/> until <paramref name="until"/>.
++    /// </summary>
++    void AskBlock(ZoneCoordinate centre, long until)
++    {
++        for (int x = centre.X - 1; x <= centre.X + 1; x++)
++        {
++            for (int y = centre.Y - 1; y <= centre.Y + 1; y++)
++                Ask(new ZoneCoordinate(x, y), until);
++        }
++    }
++
+     /// <summary>
+     /// The requested zones that are also ready (<see cref="Accepted"/>): the zones the original flags loaded (<c>FUN_140a0f820</c>:66-96 sets the
+     /// loaded flags only once every zone of the load list is accepted, state 4 to 5, <b>Verified</b>). Characters, corpses and zone content follow
+@@ -750,8 +845,19 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+             }
+         }
+ 
+-        if (_players.Count == 0 && _focus is null) return;
+-        PublishZones(world, _focus ?? _players[0]);
++        // Crossroads FG5: with viewers, each viewer centres a block of its own, and the camera focus moves none.
++        _viewZones.Clear();
++        if (Viewers is null)
++        {
++            if (_players.Count == 0 && _focus is null) return;
++            PublishZones(world, _focus ?? _players[0]);
++        }
++        else
++        {
++            foreach (var eye in Eyes(world)) _viewZones.Add(WorldLayout.ZoneOf(eye.X, eye.Z));
++            PublishZones(world, null);
++        }
++
+         long grace = (long)Math.Ceiling(_settings.UnloadGraceSeconds / world.TickSeconds);
+         long townGrace = (long)Math.Ceiling(_settings.TownUnloadGraceSeconds / world.TickSeconds);
+         foreach (var site in _data.Sites)
+@@ -781,9 +887,10 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+ 
+     /// <summary>
+     /// The zones asked for round <paramref name="camera"/> and the player's characters (<see cref="RefreshLoaded"/>), published as
+-    /// <see cref="ActiveZones"/> (the requested ones) and <see cref="World.ActiveZones"/> (the ready ones).
++    /// <see cref="ActiveZones"/> (the requested ones) and <see cref="World.ActiveZones"/> (the ready ones). Crossroads FG5: null with
++    /// <see cref="Viewers"/>.
+     /// </summary>
+-    void PublishZones(World world, Vector3 camera)
++    void PublishZones(World world, Vector3? camera)
+     {
+         RefreshLoaded(world, camera);
+         (_active, _spareActive) = (_spareActive, _active);
+@@ -801,15 +908,16 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+     internal void StepZones(World world, Vector3 focus)
+     {
+         _focus = focus;
+-        PublishZones(world, focus);
++        PublishZones(world, Viewers is null ? focus : null);   // Crossroads FG5: with viewers the focus moves no zones
+     }
+ 
+     /// <summary>
+     /// Whether a load is under way, the original's zone manager out of its idle state: a requested zone is not loaded yet, or the focus at
+-    /// <paramref name="focus"/> moves the loaded block so that new zones will be asked for.
++    /// <paramref name="focus"/> moves the loaded block so that new zones will be asked for. Crossroads FG5: with <see cref="Viewers"/>, a viewer's
++    /// block that moves.
+     /// </summary>
+     internal bool LoadPending(World world, Vector3 focus) =>
+-        Recentres(focus) || world.LoadedZones is { } loaded && loaded.Count < _active.Count;
++        (Viewers is null ? Recentres(focus) : ViewersRecentre(world)) || world.LoadedZones is { } loaded && loaded.Count < _active.Count;
+ 
+     /// <summary>
+     /// Whether a living member of one of a wild site's squads stands in an active zone or carries a player-faction character (a nest then stays

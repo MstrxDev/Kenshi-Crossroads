@@ -1,0 +1,18 @@
+{
+  "comment": "Where the game's Feedback & Support (main menu, Esc menu) may send players to share a report they saved. The game never sends anything itself and never claims a report was submitted. Every address is optional; an empty one is not offered. Only https://github.com issue and discussion pages, https Discord invitations (discord.gg, discord.com) and a plain e-mail address are accepted. Set to the public repository MstrxDev/Kenshi-Crossroads; no Discord or e-mail destination.",
+  "github": {
+    "issues": "https://github.com/MstrxDev/Kenshi-Crossroads/issues/new",
+    "discussions": "https://github.com/MstrxDev/Kenshi-Crossroads/discussions/new",
+    "labels": {
+      "bug": "bug",
+      "crash-or-performance": "crash",
+      "multiplayer-or-connection": "multiplayer"
+    },
+    "discussionCategories": {
+      "feature-request": "ideas",
+      "general-feedback": "general"
+    }
+  },
+  "discord": "",
+  "email": ""
+}

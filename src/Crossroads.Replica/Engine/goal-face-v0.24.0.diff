@@ -1,0 +1,101 @@
+diff --git a/src/Meitou.Simulation/Navigation/NavWorld.cs b/src/Meitou.Simulation/Navigation/NavWorld.cs
+index 4feb1f6..1bb9aad 100644
+--- a/src/Meitou.Simulation/Navigation/NavWorld.cs
++++ b/src/Meitou.Simulation/Navigation/NavWorld.cs
+@@ -398,9 +398,11 @@ public sealed class NavWorld
+     /// </summary>
+     public bool TryFindGoalPolygon(Vector3 goal, out NavRef polygon, out Vector3 snapped)
+     {
+-        if (!TryFindPolygon(goal, NavQuery.GoalSnap, out polygon, out snapped)
+-                && !TryFindPolygon(goal, NavQuery.GoalFloorReach, out polygon, out snapped, heightSlack: NavQuery.GoalFloorReach))
+-            return false;
++        // Crossroads (C11 A6; rebased onto v0.24.0 in A7): no polygon within the XZ snap: the original's goal face (docs/game/pathfinding.md "The
++        // goal face": its box of half size 30 Havok units, 300 world units, round the goal, Verified; the closest point by distance in 3D), in place
++        // of upstream's fallback (#1421: the polygon within 300 on X/Z with the lowest 4 x X/Z distance + height difference), which leaves out the
++        // box's corners and ranks faces X/Z first. A goal with no face in the box still has no polygon, so #1244 stands for goals shut off.
++        if (!TryFindPolygon(goal, NavQuery.GoalSnap, out polygon, out snapped)) return TryFindGoalFace(goal, out polygon, out snapped);
+         if (MathF.Abs(snapped.Y - goal.Y) <= NavQuery.GoalFloorSlack) return true;
+ 
+         // On another floor: a polygon on the goal's own floor wins while it is nearer the goal than the other floor's point.
+@@ -411,6 +413,49 @@ public sealed class NavWorld
+         return true;
+     }
+ 
++    /// <summary>
++    /// The original's goal face for a goal no polygon lies within <see cref="NavQuery.GoalSnap"/> of: the kept polygon whose point nearest the goal
++    /// (seen from above, at its height there: <see cref="ClosestPoint"/>) is nearest the goal in 3D within the original's box round it, of half size
++    /// <see cref="NavQuery.GoalFloorReach"/> (30 Havok units, <b>Verified</b>). False when the box holds none (then the goal has no polygon, as
++    /// before). The original's vertical search when its box is empty (<c>FUN_1403a1df0</c>, 500 Havok units over and under the goal) adds nothing
++    /// here: a polygon straight over or under the goal is at X/Z distance 0, so <see cref="TryFindGoalPolygon"/>'s snap, which takes any height, has
++    /// found it already.
++    /// </summary>
++    public bool TryFindGoalFace(Vector3 goal, out NavRef polygon, out Vector3 snapped)
++    {
++        polygon = default;
++        snapped = goal;
++        float best = float.MaxValue;
++        var zone = WorldLayout.ZoneOf(goal.X, goal.Z);
++        var candidates = new List<int>();
++        const float box = NavQuery.GoalFloorReach;
++        for (int dz = -1; dz <= 1; dz++)
++        {
++            for (int dx = -1; dx <= 1; dx++)
++            {
++                if (!_slots.TryGetValue(new ZoneCoordinate(zone.X + dx, zone.Y + dz), out int slot)) continue;
++
++                var m = _meshes[slot];
++                candidates.Clear();
++                m.PolygonsInBox(goal.X - box, goal.Z - box, goal.X + box, goal.Z + box, candidates);
++                foreach (int p in candidates)
++                {
++                    var point = ClosestPoint(m, p, goal);
++                    if (MathF.Abs(point.X - goal.X) > box || MathF.Abs(point.Z - goal.Z) > box || MathF.Abs(point.Y - goal.Y) > box)
++                        continue;
++
++                    float d = Vector3.DistanceSquared(point, goal);
++                    if (d >= best) continue;
++
++                    best = d;
++                    polygon = new NavRef(slot, p);
++                    snapped = point;
++                }
++            }
++        }
++        return best < float.MaxValue;
++    }
++
+     /// <summary>
+     /// The point of the polygon (seen from above) nearest to p, with the polygon's height there.
+     /// </summary>
+diff --git a/src/Meitou.Simulation/Navigation/ZoneNavMesh.cs b/src/Meitou.Simulation/Navigation/ZoneNavMesh.cs
+index 22bf667..e54cb95 100644
+--- a/src/Meitou.Simulation/Navigation/ZoneNavMesh.cs
++++ b/src/Meitou.Simulation/Navigation/ZoneNavMesh.cs
+@@ -404,6 +404,27 @@ public sealed class ZoneNavMesh
+         public int Row(float v) => Math.Clamp((int)(v / Cell), 0, Rows - 1);
+     }
+ 
++    /// <summary>
++    /// Crossroads (C11 A6): appends, once each, the kept polygons whose X/Z box meets the box from (<paramref name="x0"/>, <paramref name="z0"/>)
++    /// to (<paramref name="x1"/>, <paramref name="z1"/>) (<see cref="NavWorld.TryFindGoalFace"/>).
++    /// </summary>
++    public void PolygonsInBox(float x0, float z0, float x1, float z1, List<int> result)
++    {
++        if (x1 < BoundsMin.X - 1 || x0 > BoundsMax.X + 1 || z1 < BoundsMin.Y - 1 || z0 > BoundsMax.Y + 1) return;
++
++        var ix = _index.Value;
++        int c0 = ix.Col(x0 - BoundsMin.X), c1 = ix.Col(x1 - BoundsMin.X);
++        int r0 = ix.Row(z0 - BoundsMin.Y), r1 = ix.Row(z1 - BoundsMin.Y);
++        var seen = new HashSet<int>();
++        for (int r = r0; r <= r1; r++)
++            for (int c = c0; c <= c1; c++)
++                foreach (int p in ix.Cells[r * ix.Columns + c])
++                {
++                    if (!Kept[p] || ix.Max[p].X < x0 || ix.Min[p].X > x1 || ix.Max[p].Y < z0 || ix.Min[p].Y > z1) continue;
++                    if (seen.Add(p)) result.Add(p);
++                }
++    }
++
+     /// <summary>
+     /// Appends the kept polygons that contain (x, z) seen from above.
+     /// </summary>

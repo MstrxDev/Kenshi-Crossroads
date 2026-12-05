@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- FG1 slice end-to-end checks. Built and run only through tools/play.ps1. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Crossroads.Play.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Crossroads.World/Crossroads.World.csproj" />
+    <!-- C11 SC checks: the pinned upstream's own synthetic test town, compiled in unchanged (read from the pinned checkout, never edited). -->
+    <Compile Include="$(MeitouRoot)/tests/Meitou.Tests/Simulation/SyntheticTown.cs" Link="Upstream/SyntheticTown.cs" />
+  </ItemGroup>
+</Project>

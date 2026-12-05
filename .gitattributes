@@ -1,0 +1,2 @@
+# Preserve exact source bytes, including third-party source and recorded hashes.
+* -text

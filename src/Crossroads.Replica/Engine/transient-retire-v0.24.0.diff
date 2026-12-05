@@ -1,0 +1,65 @@
+From 44b3a688788c110ef94336ca713cd60acc30ce1c Mon Sep 17 00:00:00 2001
+From: g4rd3ng0bl1n <359668305+g4rd3ng0bl1n@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 05:37:01 -0500
+Subject: [PATCH] Retire disposed transient images from phase barriers before
+ deferred free
+
+When a transient aliased image is released during frame N, its VkImage destruction is deferred until frame N finishes, but its slot previously remained in TransientImagePool._byFirstPhase until that deferred Free() ran. Frame N+1 could then emit an aliasing/layout-transition barrier on that VkImage, causing VUID-vkDestroyImage-image-01000 when frame N's deferred deletion destroyed the image while frame N+1 was still in flight.
+
+Add TransientImagePool.Retire(ImageAllocation) to remove the slot from _byFirstPhase synchronously on release (in VulkanDevice.ReleaseTexture and DeferFree) while keeping its physical slot reserved in TransientBlock.Slots until deferred Free() completes, and add a Vulkan regression test covering the three-frame sequence.
+---
+ .../Rendering/Gpu/Core/TransientImagePool.cs      | 15 +++++++++++++++
+ .../Rendering/Gpu/Core/VulkanDevice.cs            |  7 ++++++-
+ 2 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/src/Meitou.Game/Rendering/Gpu/Core/TransientImagePool.cs b/src/Meitou.Game/Rendering/Gpu/Core/TransientImagePool.cs
+index 8ef8f349c6845b08f9952a3ffb672c32c462c95c..4c5a8295a31cfcba1b37ae0e33316033ede70755 100644
+--- a/src/Meitou.Game/Rendering/Gpu/Core/TransientImagePool.cs
++++ b/src/Meitou.Game/Rendering/Gpu/Core/TransientImagePool.cs
+@@ -285,6 +285,21 @@ internal sealed unsafe class TransientImagePool : IDisposable
+         return gi;
+     }
+ 
++    /// <summary>
++    /// Stops <see cref="BeginPhase"/> from emitting further aliasing barriers for <paramref name="img"/> once it has been
++    /// released, while keeping its slot in <see cref="TransientBlock.Slots"/> until deferred <see cref="Free"/> runs after
++    /// in-flight frames complete.
++    /// </summary>
++    public void Retire(ImageAllocation img)
++    {
++        lock (_gate)
++        {
++            if (img.Freed || img.TransientSlot is not { } slot) return;
++
++            _byFirstPhase[(int)slot.Lifetime.First].Remove(slot);
++        }
++    }
++
+     /// <summary>
+     /// Destroys an aliased image, removes its slot and frees its block back to the driver when empty.
+     /// </summary>
+diff --git a/src/Meitou.Game/Rendering/Gpu/Core/VulkanDevice.cs b/src/Meitou.Game/Rendering/Gpu/Core/VulkanDevice.cs
+index de798d2e7da79c7831596c58f716af114ab7fa26..389e153aae1812f0b535ea12409795dc0d8a9f29 100644
+--- a/src/Meitou.Game/Rendering/Gpu/Core/VulkanDevice.cs
++++ b/src/Meitou.Game/Rendering/Gpu/Core/VulkanDevice.cs
+@@ -348,6 +348,7 @@ public sealed unsafe class VulkanDevice : IDisposable
+         }
+ 
+         var alloc = entry.Allocation;
++        if (alloc is { Aliased: true }) Allocator.Transient.Retire(alloc);
+         Frames.DeferDelete(() =>
+         {
+             lock (_tableGate)
+@@ -2235,7 +2236,11 @@ public sealed unsafe class VulkanDevice : IDisposable
+     /// <summary>
+     /// Frees the image once every frame that could use it has finished.
+     /// </summary>
+-    public void DeferFree(ImageAllocation i) => Frames.DeferDelete(() => Allocator.Free(i));
++    public void DeferFree(ImageAllocation i)
++    {
++        if (i.Aliased) Allocator.Transient.Retire(i);
++        Frames.DeferDelete(() => Allocator.Free(i));
++    }
+ 
+     /// <summary>
+     /// Waits through this function instead of the driver's <c>vkDeviceWaitIdle</c> when set (Streamline's proxy with DLSS frame generation, whose

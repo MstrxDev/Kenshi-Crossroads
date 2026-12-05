@@ -1,0 +1,130 @@
+diff --git a/src/Meitou.Simulation/Ragdolls/RagdollSystem.cs b/src/Meitou.Simulation/Ragdolls/RagdollSystem.cs
+index 20ba590..7c8f186 100644
+--- a/src/Meitou.Simulation/Ragdolls/RagdollSystem.cs
++++ b/src/Meitou.Simulation/Ragdolls/RagdollSystem.cs
+@@ -106,6 +106,13 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+     /// </summary>
+     public const float GetUpBlend = 0.75f;
+     /// <summary>
++    /// Crossroads (C11 A6): the characters' positions are set from outside this world (a replica showing a host's world, whose frames place every
++    /// body): the ragdolls only present the bodies. A ragdoll then never moves its character (position, facing, velocity: falling, settling, a
++    /// slide, getting up, a restored pose) and each whole-body ragdoll is kept over its character's X/Z, so a body lies and gets up where the host
++    /// has it. Off (the stock behaviour) everywhere else; singleplayer never sets it.
++    /// </summary>
++    public bool Presenting { get; set; }
++    /// <summary>
+     /// The edge of a square of static ground and buildings the scene is made of, in world units, on a grid from the origin (engine choice).
+     /// </summary>
+     public const float TileSize = 32;
+@@ -446,6 +453,21 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+     /// </summary>
+     public BonePose? Publish(CharacterId id) => _ragdolls.TryGetValue(id, out var r) ? r.Published : null;
+ 
++    /// <summary>
++    /// Crossroads (C11 A6): the root of the character's whole-body ragdoll (not carried), where the body lies; false when it has none. A replica's
++    /// check that its ragdolls lie where the host has the bodies (<see cref="Presenting"/>).
++    /// </summary>
++    public bool TryWholeRoot(CharacterId id, out Vector3 root)
++    {
++        root = default;
++        if (!_ragdolls.TryGetValue(id, out var r) || (r.Mask & RagdollPart.Whole) == 0 || (r.Mask & RagdollPart.CarryMode) != 0
++                || r.Pose.Length != r.Definition.Bodies.Length)
++            return false;
++
++        root = r.Definition.RootAt(r.Pose);
++        return true;
++    }
++
+     /// <summary>
+     /// The ragdoll file of a look and its path; null when the race has none or it does not read. A static factory given the system: nothing allocated
+     /// on a hit. The file itself is read once per path (one a race and sex), not once per look: every character has a look of its own, and reading it
+@@ -834,7 +856,8 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+                 Freeze(r);
+             }
+ 
+-            hot.Position = r.Definition.RootAt(r.Pose);   // a frozen one is never read back
++            if (Presenting) KeepOver(r, hot.Position);
++            else hot.Position = r.Definition.RootAt(r.Pose);   // a frozen one is never read back
+         }
+ 
+         return animated;
+@@ -905,11 +928,17 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+                         r.Unloaded = true;
+                     }
+                     else if (Settles(r, env, root)) Freeze(r);
+-                    hot.Position = r.Definition.RootAt(r.Pose);
+-                    hot.Velocity = Vector3.Zero;
++                    if (Presenting) KeepOver(r, hot.Position);
++                    else
++                    {
++                        hot.Position = r.Definition.RootAt(r.Pose);
++                        hot.Velocity = Vector3.Zero;
++                    }
+                     if (cold.CarriedBy.IsNone) StandOn(cold, ground);
+                 }
+             }
++            // Presenting: a settled body the host has moved since (its frames place it) lies where the host has it.
++            else if (Presenting && r.Frozen && (r.Mask & RagdollPart.Whole) != 0 && (r.Mask & RagdollPart.CarryMode) == 0) KeepOver(r, hot.Position);
+ 
+             if (r.BlendLeft > 0) r.BlendLeft = MathF.Max(0, r.BlendLeft - dt);
+             if (r.Mask == RagdollPart.None && r.BlendLeft <= 0) { Destroy(r); continue; }
+@@ -1576,8 +1605,16 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+     /// A downed character without a ragdoll (no ragdoll file for its look): takes a pending <see cref="CharacterCold.Launch"/> as a slide, and moves
+     /// along it, dragging to a stop, kept on the ground. Not in a bed, a cage or carried.
+     /// </summary>
+-    static void Slide(ref CharacterHot hot, CharacterCold cold, IRagdollEnvironment env, float dt)
++    void Slide(ref CharacterHot hot, CharacterCold cold, IRagdollEnvironment env, float dt)
+     {
++        // Presenting: the host's frames place the body; nothing slides it here.
++        if (Presenting)
++        {
++            cold.Launch = null;
++            cold.Slide = default;
++            return;
++        }
++
+         if (cold.Launch is { } launch)
+         {
+             cold.Launch = null;
+@@ -1663,6 +1700,27 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+         r.Frozen = true;
+     }
+ 
++    /// <summary>
++    /// Crossroads (C11 A6, <see cref="Presenting"/>): moves the whole ragdoll on X/Z so its root lies over <paramref name="at"/> (the character's
++    /// position, which the host's frames set), keeping its bodies' speeds and its height (it lies on the ground there); nothing when it does already.
++    /// </summary>
++    void KeepOver(Ragdoll r, Vector3 at)
++    {
++        var root = r.Definition.RootAt(r.Pose);
++        var by = new Vector3(at.X - root.X, 0, at.Z - root.Z);
++        if (by == Vector3.Zero) return;
++
++        for (int b = 0; b < r.Pose.Length; b++)
++        {
++            if (b < r.Bodies.Length && r.Bodies[b] is { } handle)
++                _physics.Simulation.Bodies.GetBodyReference(handle).Pose.Position += by;
++            else
++                r.Pose[b] = r.Pose[b] with { Position = r.Pose[b].Position + by };
++        }
++
++        ReadBack(r);
++    }
++
+     /// <summary>
+     /// Moves every body by <paramref name="by"/> and stops it.
+     /// </summary>
+@@ -1687,6 +1745,13 @@ public sealed class RagdollSystem : ITickSystem, IStateHashed, IRagdollState, IR
+     /// </summary>
+     void StartGetUp(World world, Ragdoll r, ref CharacterHot hot)
+     {
++        // Presenting: the body stands where, and faces as, the host's frames have it (the ragdoll lay there: KeepOver); only the bones blend back.
++        if (Presenting)
++        {
++            r.BlendLeft = GetUpBlend;
++            return;
++        }
++
+         var rig = r.Setup.Rig;
+         var root = r.Definition.RootAt(r.Pose);
+         if (rig.Handle("Bip01 Head") is int head && r.Definition.BodyOfBone[head] is int hb and >= 0)

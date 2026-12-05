@@ -1,0 +1,9 @@
+{
+  "comment": "The release identity a release kit carries (tools/play.ps1 kit release, from a clean committed tree; docs/development/RELEASING.md). A development kit and a workspace build carry none: their main menu says DEVELOPMENT BUILD.",
+  "project": "Kenshi: Crossroads",
+  "developer": "Mstrx",
+  "tagline": "Every journey leaves a mark.",
+  "version": "v0.1.0-alpha.1",
+  "classification": "Public Alpha I",
+  "unofficial": "Kenshi: Crossroads is an independent, unofficial, community-developed multiplayer framework for Kenshi. It is not affiliated with, endorsed by, or sponsored by Lo-Fi Games Ltd. Kenshi and its associated intellectual property belong to their respective rights holders. Kenshi: Crossroads does not distribute proprietary Kenshi game assets and requires a legitimately acquired copy of Kenshi."
+}

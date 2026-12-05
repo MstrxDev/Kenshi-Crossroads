@@ -1,0 +1,30 @@
+{
+  "comment": "C11 assignments 6 and 7: the configuration this Crossroads candidate was tested on, and the requirements the launcher's preflight checks. 'tested' means a configuration the candidate's automated acceptance ran on; anything else that meets the requirements is 'untested' (it may work; it was not tested), never 'supported'.",
+  "candidate": "v0.1.0-alpha.1 (Public Alpha I), MeitouClient v0.24.0 with 14 Crossroads engine patches",
+  "tested": {
+    "windows": [ { "name": "Windows 11 Pro 26H2", "build": 26300, "architecture": "64-bit", "note": "the development desktop; every automated acceptance run of this candidate" } ],
+    "kenshi": [ {
+      "name": "Kenshi 1.0.65 x64 (Newland), GOG",
+      "versionFile": "Kenshi 1.0.65 - x64 (Newland)",
+      "data": {
+        "gamedata.base": { "bytes": 4653867, "sha256": "EA6130F4B0D973862D4DD84E26F1B2FC6202212C64A61F267FC6F151F07319D4" },
+        "Newwworld.mod": { "bytes": 2016808, "sha256": "34BF2754933BAC39870DCB09B826E1AE0AB896B23092C2FFB99918CFE4FFD211" },
+        "Dialogue.mod": { "bytes": 11891341, "sha256": "323E129649994C05E02CB93FA2E258BAF31EADA53487DB790767D1AC6EA20FA1" },
+        "rebirth.mod": { "bytes": 4029941, "sha256": "23B4A8CC214BADBB04C3E28C1A082F20E759C96510CC2A7FFD6FF2663E849689" }
+      }
+    } ],
+    "gpus": [ { "name": "NVIDIA GeForce RTX 4060 Ti", "driver": "32.0.16.2147", "driverVersion": "621.47", "videoMemoryMb": 16107, "note": "the final targeted qualification of this release: tester walkthrough, kit smoke test, main menu and resolutions" },
+              { "name": "NVIDIA GeForce RTX 4060 Ti", "driver": "32.0.16.2124", "driverVersion": "621.24", "videoMemoryMb": 16107, "note": "earlier testing of the same engine and patches, including one graphics-device loss of both clients on 2026-12-04 while another program's heavy GPU workload ran; not reproduced in later runs; not a qualification identical to 621.47" } ],
+    "gpuNote": "AMD and Intel graphics were not tested. No minimum driver version is established.",
+    "earlier": "Earlier builds (Meitou v0.22.2 nightly, C11 assignment 2) also ran on a Windows 11 Home laptop over a home network; not retested with this candidate."
+  },
+  "requirements": {
+    "windows": "Windows 10 (version 22H2, build 19045) or Windows 11, 64-bit",
+    "minimumWindowsBuild": 19041,
+    "vulkan": "A graphics card and driver with Vulkan support (the game draws with Vulkan)",
+    "minimumVideoMemoryMb": 3072,
+    "kenshi": "A legitimate Kenshi installation (GOG or Steam); Crossroads reads its base game data and never changes it",
+    "freeDiskMb": { "kit": 2048, "kitMinimum": 1024, "cache": 2048, "cacheMinimum": 1024 },
+    "runtime": ".NET 11 is bundled with the kit; no separate .NET or Visual C++ installation is needed"
+  }
+}

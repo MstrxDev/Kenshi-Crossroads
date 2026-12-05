@@ -1,0 +1,16 @@
+# Build outputs, restored packages, test runs and kits (everything generated goes under build/).
+/build/
+/runs/
+**/bin/
+**/obj/
+**/__pycache__/
+*.pyc
+# Editors and local settings
+*.user
+*.suo
+.vs/
+.vscode/
+.idea/
+# Local secrets and private lists (tools/kit-privacy.ps1 reads build/privacy-also.txt)
+.env
+.env.*

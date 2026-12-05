@@ -1,0 +1,35 @@
+{
+  "comment": "The one Meitou engine pin every Crossroads build and kit uses (tools/play.ps1 reads it). A different upstream version is a deliberate new pin with a regression comparison: never a moving branch.",
+  "tag": "v0.24.0",
+  "commit": "5de4342aa41a45e22420da4642bd846a990dd58f",
+  "release": "https://github.com/VlcekM/MeitouClient/releases/tag/v0.24.0",
+  "checkout": "../MeitouClient-v0.24.0",
+  "dotnetSdk": "11.0.100",
+  "targetFramework": "net11.0",
+  "dotnet": "../Toolchains/dotnet-sdk-11.0.100-win-x64/dotnet.exe",
+  "launcher": { "tag": "launcher-v1.18.0", "commit": "79fd993873742911bdb8003f7aff393e5679903c", "role": "players' ordinary game installs only; not a build dependency" },
+  "diffs": [
+    { "path": "src/Crossroads.Replica/Identity/identity-v0.24.0.diff", "files": 7 },
+    { "path": "src/Crossroads.Replica/Engine/blocked-retry-v0.24.0.diff", "files": 3 },
+    { "path": "src/Crossroads.Replica/Engine/multi-seat-coverage-v0.24.0.diff", "files": 4 },
+    { "path": "src/Crossroads.Replica/Engine/corpse-removal-v0.24.0.diff", "files": 4 },
+    { "path": "src/Crossroads.Replica/Engine/goal-face-v0.24.0.diff", "files": 2 },
+    { "path": "src/Crossroads.Replica/Engine/replica-ragdoll-v0.24.0.diff", "files": 1 },
+    { "path": "src/Crossroads.Replica/Engine/multi-seat-save-v0.24.0.diff", "files": 2 },
+    { "path": "src/Crossroads.Replica/Engine/think-observation-v0.24.0.diff", "files": 2 },
+    { "path": "src/Crossroads.Replica/Engine/overhead-layer-v0.24.0.diff", "files": 1 },
+    { "path": "src/Crossroads.Replica/Engine/tile-refusal-v0.24.0.diff", "files": 6 },
+    { "path": "src/Crossroads.Replica/Engine/blocked-message-v0.24.0.diff", "files": 1 },
+    { "path": "src/Crossroads.Replica/Engine/bed-occupants-v0.24.0.diff", "files": 1, "upstream": { "commit": "3e3ce9daf66d98fa59af6ae780eee140b867d030", "fixes": "#1568", "release": "v0.24.1" } },
+    { "path": "src/Crossroads.Replica/Engine/transient-retire-v0.24.0.diff", "files": 2, "upstream": { "commit": "44b3a688788c110ef94336ca713cd60acc30ce1c", "fixes": "PR #1561", "release": "v0.24.1" } },
+    { "path": "src/Crossroads.Replica/Engine/terrain-resolve-barrier-v0.24.0.diff", "files": 2, "upstream": { "commit": "51f2ebcfb155c79c74a260f74d64e36d8ad2bc32", "fixes": "terrain resolve aliasing barrier recorded inside the rendering", "release": "v0.24.5", "adapted": true } }
+  ],
+  "upstreamDiffsComment": "Diffs with an upstream entry are upstream's own corrections, backported verbatim (git format-patch of that commit, limited to src/) onto the pin; one marked adapted is upstream's correction rewritten for the pin's code, its header saying what differs. Each is removable once a later pin includes that commit.",
+  "patchedFiles": 34,
+  "replacementsComment": "Whole upstream files Crossroads replaces with its own, copied over the patched copies after the diffs (no diff may touch them). The replaced upstream file is not compiled and is left out of the kit's Meitou source archive.",
+  "replacements": [
+    { "path": "src/Crossroads.Replica/Engine/replacements/HighClouds.cs", "replaces": "src/Meitou.Game/Rendering/Sky/HighClouds.cs" }
+  ],
+  "sourceArchiveExcludesComment": "Upstream paths left out of the kit's Meitou source archive besides the replaced files: the website, the launcher's news pages, Lo-Fi Games' Kenshi wordmark and a screenshot of a third party's chat message (the last two are also left out of the client, tools/Crossroads.Play.targets). No Crossroads build uses any of them.",
+  "sourceArchiveExcludes": [ "site", "news", "assets/branding/kenshi-logo.png", "assets/luckyren-mode.png" ]
+}

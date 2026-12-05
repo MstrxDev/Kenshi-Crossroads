@@ -1,0 +1,178 @@
+diff --git a/src/Meitou.Simulation/Saving/SaveCapture.Wild.cs b/src/Meitou.Simulation/Saving/SaveCapture.Wild.cs
+index 11e8c03..56e7c98 100644
+--- a/src/Meitou.Simulation/Saving/SaveCapture.Wild.cs
++++ b/src/Meitou.Simulation/Saving/SaveCapture.Wild.cs
+@@ -270,14 +270,14 @@ public static partial class SaveCapture
+         SaveCaptureOptions options, SaveClock clock, IReadOnlyDictionary<string, FcsRecord> buildings, Dictionary<string, RaceData?> races)
+     {
+         var writer = new WildPlatoonWriter(builder, world, data, nests, options, clock, buildings, races, FactionsOf(builder.Game));
+-        WriteSiteSquads(world, data, population, writer);
+-        WriteStraySquads(world, data, population, writer);
++        WriteSiteSquads(world, data, population, writer, options.KeepsWorldDead);
++        WriteStraySquads(world, data, population, writer, options.KeepsWorldDead);
+     }
+ 
+     /// <summary>
+     /// The wild squads of each site in the world, and the ones kept while their site is unloaded.
+     /// </summary>
+-    static void WriteSiteSquads(World world, PopulationData data, PopulationSystem population, WildPlatoonWriter writer)
++    static void WriteSiteSquads(World world, PopulationData data, PopulationSystem population, WildPlatoonWriter writer, bool keepsWorldDead)
+     {
+         var table = world.Characters;
+         foreach (var site in population.WildSites)
+@@ -290,7 +290,7 @@ public static partial class SaveCapture
+                 var every = squad.Members.Where(m => table.IsAlive(m) && table.Cold(m.Slot) is { IsPlayer: false, Save: null }).ToList();
+                 var alive = every.Where(m => table.Cold(m.Slot)!.DiedTick < 0).ToList();
+                 bool regenerates = site.Kind == WildKind.Nest && population.NestRegenerates(squad.TemplateId, site.Index);
+-                if (!WritesSquad(world, squad, alive, every, regenerates, out var leader, out bool dead)) continue;
++                if (!WritesSquad(world, squad, alive, every, regenerates, keepsWorldDead, out var leader, out bool dead)) continue;
+ 
+                 writer.Write(site, squad.TemplateId, squad.Faction, squad.Money, squad.Ai?.Current?.Id,
+                     [.. every.Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))],
+@@ -313,7 +313,7 @@ public static partial class SaveCapture
+     /// <summary>
+     /// The NPC squads of no town, platoon or wild site, written homeless and persistent (see the comment below).
+     /// </summary>
+-    static void WriteStraySquads(World world, PopulationData data, PopulationSystem population, WildPlatoonWriter writer)
++    static void WriteStraySquads(World world, PopulationData data, PopulationSystem population, WildPlatoonWriter writer, bool keepsWorldDead)
+     {
+         var table = world.Characters;
+ 
+@@ -331,7 +331,7 @@ public static partial class SaveCapture
+             // A character of a save's platoon that left it (a slave bought free out of a saved pen) is written here, not in its old platoon.
+             var every = squad.Members.Where(m => table.IsAlive(m) && table.Cold(m.Slot) is { IsPlayer: false } c && OwnRecord(world, c)).ToList();
+             var alive = every.Where(m => table.Cold(m.Slot)!.DiedTick < 0).ToList();
+-            if (!WritesSquad(world, squad, alive, every, false, out var leader, out bool dead)) continue;
++            if (!WritesSquad(world, squad, alive, every, false, keepsWorldDead, out var leader, out bool dead)) continue;
+ 
+             writer.Write(null, squad.TemplateId, squad.Faction, squad.Money, squad.Ai?.Current?.Id,
+                 [.. every.Select(id => (table.Cold(id.Slot)!, table.Previous[id.Slot].Position, table.Previous[id.Slot].Yaw, id, id == leader))],
+@@ -344,17 +344,18 @@ public static partial class SaveCapture
+     /// member it is led by and whether it is written declared dead (<paramref name="dead"/>): one with someone alive always; one with only its
+     /// dead that <paramref name="regenerates"/> (a nest's whose template <c>regenerates</c>, its nest living: <c>Platoon::declareDead</c> only marks
+     /// it) as usual; any other is declared dead and written by <see cref="KeepsDead"/> at <see cref="LastPlace"/>, so a fight's bodies by the
+-    /// player stay through a save (#860).
++    /// player stay through a save (#860). Crossroads (C11 A6): <paramref name="keepsWorldDead"/>, a shared world's checkpoint
++    /// (<see cref="SaveCaptureOptions.KeepsWorldDead"/>), writes it with the dead it holds wherever the players are.
+     /// </summary>
+-    static bool WritesSquad(World world, Squad squad, List<CharacterId> alive, List<CharacterId> every, bool regenerates, out CharacterId leader,
+-        out bool dead)
++    static bool WritesSquad(World world, Squad squad, List<CharacterId> alive, List<CharacterId> every, bool regenerates, bool keepsWorldDead,
++        out CharacterId leader, out bool dead)
+     {
+         leader = WrittenLeader(squad, alive, every);
+         dead = alive.Count == 0 && !regenerates;
+         if (alive.Count > 0) return true;
+         if (every.Count == 0) return false;
+ 
+-        return !dead || KeepsDead(world, every, LastPlace(world, every));
++        return !dead || KeepsDead(world, every, LastPlace(world, every), keepsWorldDead);
+     }
+ 
+     /// <summary>
+diff --git a/src/Meitou.Simulation/Saving/SaveCapture.cs b/src/Meitou.Simulation/Saving/SaveCapture.cs
+index ae7b05d..6c3e36d 100644
+--- a/src/Meitou.Simulation/Saving/SaveCapture.cs
++++ b/src/Meitou.Simulation/Saving/SaveCapture.cs
+@@ -65,6 +65,16 @@ public sealed class SaveCaptureOptions
+     /// placed pose (docs/game/carry-loot.md "Dropped item placement"). Null, or a null answer (an item not drawn): its simulation pose is written.
+     /// </summary>
+     public Func<int, (Vector3 Position, Quaternion Rotation)?>? GroundPoses { get; init; }
++
++    /// <summary>
++    /// Crossroads (C11 A6): the checkpoint of a persistent shared world, which play goes on from rather than a file a game is reloaded from. Every dead
++    /// body the world holds is written as it lies: a squad wiped out away from the players too. The original's saver drops such a squad unless a
++    /// player's squad is within 500 of it or one of its dead is carried (<c>FUN_140372ef0</c>), which shows only once that save is loaded; written
++    /// so here, the bodies would leave a world that keeps running (a corpse beside one player gone at the next checkpoint because another stands
++    /// elsewhere, run 20261126-080927). The bodies still leave the world by the engine's own rules (decay, a zone left). A platoon out of the world
++    /// (no bodies in it) keeps the original's rule. False (the original's rule throughout): singleplayer saves.
++    /// </summary>
++    public bool KeepsWorldDead { get; init; }
+ }
+ 
+ /// <summary>
+@@ -1234,7 +1244,7 @@ public static partial class SaveCapture
+ 
+             // Despawned off screen (the Faithful switch, or wiped out in an off-screen fight), or declared dead away from the player: the original
+             // deletes such a platoon's record.
+-            if (sp.Despawned || DropsDead(world, sp, platoon))
++            if (sp.Despawned || DropsDead(world, sp, platoon, options.KeepsWorldDead))
+             {
+                 builder.RemovePlatoon(platoon);
+                 continue;
+@@ -1373,16 +1383,16 @@ public static partial class SaveCapture
+     /// made with only its dead (<see cref="MadeDead"/>, which the original declares dead as it loads) with none of them left or none kept by
+     /// <see cref="KeepsDead"/> at its place.
+     /// </summary>
+-    static bool DropsDead(World world, SavedPlatoon sp, SavePlatoon platoon)
++    static bool DropsDead(World world, SavedPlatoon sp, SavePlatoon platoon, bool keepsWorldDead)
+     {
+         var p = sp.PlatoonId >= 0 ? world.Platoons.Find(sp.PlatoonId) : null;
+         if (p is { Dead: true, State: PlatoonState.Loaded })
+-            return world.Squads.Find(p.SquadId) is not { } squad || !KeepsDeclared(world, squad.Members, p.Position);
++            return world.Squads.Find(p.SquadId) is not { } squad || !KeepsDeclared(world, squad.Members, p.Position, keepsWorldDead);
+         if (p is { Dead: true }) return sp.Touched || !PlayerNear(world, p.Position);
+         if (!MadeDead(sp) || p is { AwaitsLeave: true }) return false;   // one that regenerates is not declared dead: always written
+ 
+         var lying = LyingDead(world, sp);
+-        return lying.Count == 0 || !KeepsDead(world, lying, Flat(platoon.Position));
++        return lying.Count == 0 || !KeepsDead(world, lying, Flat(platoon.Position), keepsWorldDead);
+     }
+ 
+     /// <summary>
+@@ -1415,13 +1425,13 @@ public static partial class SaveCapture
+     /// Whether a declared-dead platoon in the world (<paramref name="members"/>, at <paramref name="at"/>) is written: the original's saver keeps one
+     /// with a member alive (<c>+0x5bc</c> clear), else by <see cref="KeepsDead"/>.
+     /// </summary>
+-    static bool KeepsDeclared(World world, List<CharacterId> members, Vector2 at)
++    static bool KeepsDeclared(World world, List<CharacterId> members, Vector2 at, bool keepsWorldDead)
+     {
+         var table = world.Characters;
+         var present = members.Where(table.IsAlive).ToList();
+         if (present.Any(m => table.Cold(m.Slot) is { DiedTick: < 0, Medical: not { Dead: true } })) return true;
+ 
+-        return KeepsDead(world, present, at);
++        return KeepsDead(world, present, at, keepsWorldDead);
+     }
+ 
+     /// <summary>
+@@ -1753,7 +1763,7 @@ public static partial class SaveCapture
+             if (!declared) return into is not null || every.Count > 0;
+             if (into is null && every.Count == 0) return false;
+ 
+-            return KeepsDead(_world, every, roamer?.Position ?? LastPlace(_world, every));
++            return KeepsDead(_world, every, roamer?.Position ?? LastPlace(_world, every), _options.KeepsWorldDead);
+         }
+ 
+         /// <summary>
+@@ -2017,6 +2027,18 @@ public static partial class SaveCapture
+                 return true;
+         }
+ 
++        // Crossroads (C11 A6): several players' seats share the player's squad (PopulationSystem.Viewers, the seats' characters); each seat is a
++        // player standing there, not only the squad's leader (a body beside seat B is beside a player wherever seat A is).
++        if (world.Systems.OfType<PopulationSystem>().FirstOrDefault()?.Viewers is { } viewers)
++        {
++            foreach (var id in viewers)
++            {
++                if (table.TryResolveNext(id, out int v)
++                    && Vector2.DistanceSquared(new Vector2(table.Previous[v].Position.X, table.Previous[v].Position.Z), at) < 500f * 500f)
++                    return true;
++            }
++        }
++
+         return false;
+     }
+ 
+@@ -2025,8 +2047,9 @@ public static partial class SaveCapture
+     /// dead: the original's saver (<c>FUN_140372ef0</c>) writes a declared-dead platoon only while a member is carried or a player's squad is
+     /// within 500 of it (<see cref="PlayerNear"/>), and drops it otherwise.
+     /// </summary>
+-    static bool KeepsDead(World world, List<CharacterId> dead, Vector2 at) =>
+-        dead.Any(m => world.Characters.Cold(m.Slot) is { CarriedBy.IsNone: false }) || PlayerNear(world, at);
++    static bool KeepsDead(World world, List<CharacterId> dead, Vector2 at, bool keepsWorldDead) =>
++        keepsWorldDead && dead.Count > 0   // Crossroads (C11 A6): a shared world's checkpoint writes the dead it holds (SaveCaptureOptions.KeepsWorldDead)
++        || dead.Any(m => world.Characters.Cold(m.Slot) is { CarriedBy.IsNone: false }) || PlayerNear(world, at);
+ 
+     /// <summary>
+     /// Where a squad of no platoon stood when its last member died (X, Z): that member's body, as the original's platoon place is the last one left

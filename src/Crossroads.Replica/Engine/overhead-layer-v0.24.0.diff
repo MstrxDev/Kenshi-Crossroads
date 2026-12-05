@@ -1,0 +1,47 @@
+diff --git a/src/Meitou.Simulation/Navigation/NavmeshWalkability.cs b/src/Meitou.Simulation/Navigation/NavmeshWalkability.cs
+index 929275c..6cd112e 100644
+--- a/src/Meitou.Simulation/Navigation/NavmeshWalkability.cs
++++ b/src/Meitou.Simulation/Navigation/NavmeshWalkability.cs
+@@ -297,8 +297,10 @@ public sealed partial class NavmeshWalkability : IWalkability
+     /// The real surface of the highest mesh layer at (x, z) within <see cref="StandRise"/> above <paramref name="nearY"/> and <see cref="StandDrop"/>
+     /// below it (by the mesh's height or the real one: on steep stairs the mesh is up to 20 off, and judged by the real height alone the walker's own
+     /// layer could fall out of reach and drop it to a floor far below, Observed at Fallen Tower); with none there, the one of a polygon within
+-    /// <see cref="EdgeTolerance"/> (a walker grazing the edge of a hole in a floor; not when <paramref name="edges"/> is false); else the lowest.
+-    /// <paramref name="reachable"/>: a layer was within reach. False off the mesh.
++    /// <see cref="EdgeTolerance"/> (a walker grazing the edge of a hole in a floor; not when <paramref name="edges"/> is false); else the highest layer
++    /// under it, and with every layer overhead the terrain, as off the mesh (Crossroads, C11 A7: the lowest layer was taken, which over a character
++    /// standing on ground the mesh leaves out under a bridge or an overhang was the floor overhead, so its height went up to it in one step:
++    /// 426.7 units at zone 22.32, person 208 of run 20261127-015704). <paramref name="reachable"/>: a layer was within reach. False off the mesh.
+     /// </summary>
+     bool TryStand(NavWorld w, float x, float z, float nearY, out float y, out bool reachable, bool edges = true)
+     {
+@@ -310,13 +312,15 @@ public sealed partial class NavmeshWalkability : IWalkability
+         reachable = false;
+         if (heights.Count == 0) return false;
+         bool near = float.IsFinite(nearY);
+-        float lowest = float.MaxValue, layer = float.MinValue;
++        float layer = float.MinValue, under = float.MinValue, underSurface = float.MinValue;
+         foreach (float h in heights)
+         {
+             float s = near ? SurfaceNear(w, x, z, h, nearY) : Snap(w, x, z, h, out _);
+-            lowest = MathF.Min(lowest, s);
+             float reach = MathF.Min(h, s);
+-            if (reach > nearY + StandRise || reach <= layer || near && MathF.Max(h, s) < nearY - StandDrop) continue;
++            if (reach > nearY + StandRise) continue;
++            // Crossroads (C11 A7): the highest layer that is not overhead, for a character out of reach of every layer.
++            if (reach > under) (under, underSurface) = (reach, s);
++            if (reach <= layer || near && MathF.Max(h, s) < nearY - StandDrop) continue;
+             layer = reach;
+             y = s;
+             reachable = true;
+@@ -327,7 +331,9 @@ public sealed partial class NavmeshWalkability : IWalkability
+             if (MathF.Min(beside, s) <= nearY + StandRise && MathF.Max(beside, s) >= nearY - StandDrop)
+                 (y, reachable) = (s, true);
+         }
+-        if (!reachable) y = lowest;
++        // Crossroads (C11 A7): out of reach of every layer, a character comes down onto the highest one under it (a stale height), never up onto a
++        // floor overhead; with every layer over it, it stands on the terrain, as off the mesh (GroundHeight's own rule).
++        if (!reachable) y = under > float.MinValue ? underSurface : Ground(w, x, z);
+         return true;
+     }
+ 

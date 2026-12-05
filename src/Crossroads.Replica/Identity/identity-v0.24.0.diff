@@ -1,0 +1,162 @@
+diff --git a/src/Meitou.Simulation/CharacterTable.cs b/src/Meitou.Simulation/CharacterTable.cs
+index 522a202..be78435 100644
+--- a/src/Meitou.Simulation/CharacterTable.cs
++++ b/src/Meitou.Simulation/CharacterTable.cs
+@@ -108,6 +108,7 @@ public struct CharacterHot
+ /// </summary>
+ public sealed class CharacterCold
+ {
++    public QualificationPerson? QualificationPerson { get; init; }
+     /// <summary>
+     /// The character's name.
+     /// </summary>
+diff --git a/src/Meitou.Simulation/Dialogue/DialogueSystem.Recruit.cs b/src/Meitou.Simulation/Dialogue/DialogueSystem.Recruit.cs
+index dbba688..52fbbdc 100644
+--- a/src/Meitou.Simulation/Dialogue/DialogueSystem.Recruit.cs
++++ b/src/Meitou.Simulation/Dialogue/DialogueSystem.Recruit.cs
+@@ -121,6 +121,7 @@ public sealed partial class DialogueSystem
+         var table = world.Characters;
+         var limits = data.Bodies;
+         if (ActiveSquad(world) is not { } squad) return false;
++        if (!Saving.QualificationRecruitment.Prepare(world, table.IdOf(slot), table.Cold(slot)!, out var migration)) return false;
+         ExtraSquadAtTheCap(world, data, squad);
+         if (squad.Members.Count >= limits.MaxSquadSize)
+         {
+@@ -129,6 +130,7 @@ public sealed partial class DialogueSystem
+         }
+ 
+         Join(world, data, slot, squad);
++        migration?.Complete(world);
+         return true;
+     }
+ 
+diff --git a/src/Meitou.Simulation/Population/PopulationRoaming.cs b/src/Meitou.Simulation/Population/PopulationRoaming.cs
+index e6c4db7..163e281 100644
+--- a/src/Meitou.Simulation/Population/PopulationRoaming.cs
++++ b/src/Meitou.Simulation/Population/PopulationRoaming.cs
+@@ -1548,8 +1548,10 @@ public sealed partial class PopulationSystem
+         if (!table.TryResolveNext(character, out int slot) || table.Cold(slot) is not { IsPlayer: false, DiedTick: < 0, IsImprisoned: false })
+             return false;
+         if (PlayerSquadFull(world, squad)) return false;
++        if (!Saving.QualificationRecruitment.Prepare(world, character, table.Cold(slot)!, out var migration)) return false;
+ 
+         Dialogue.DialogueSystem.Join(world, _data, slot, squad);
++        migration?.Complete(world);
+         return true;
+     }
+ 
+diff --git a/src/Meitou.Simulation/Population/PopulationSystem.cs b/src/Meitou.Simulation/Population/PopulationSystem.cs
+index 2081fb0..adb053e 100644
+--- a/src/Meitou.Simulation/Population/PopulationSystem.cs
++++ b/src/Meitou.Simulation/Population/PopulationSystem.cs
+@@ -1679,6 +1679,7 @@ public sealed partial class PopulationSystem : ITickSystem, Bodies.ICharacterDea
+         var hot = SpawnMotion(world, built, squad, plan, race, hasLeader, player, idle, yaw);
+         var cold = new CharacterCold
+         {
++            QualificationPerson = world.AllocateQualificationPerson(),
+             Name = SpawnName(world, record, member.Appearance, squad.Id, plan.Index) ?? record?.Name ?? plan.RecordId,
+             Faction = squad.Faction,
+             Appearance = member.Appearance,
+diff --git a/src/Meitou.Simulation/Saving/SaveCapture.cs b/src/Meitou.Simulation/Saving/SaveCapture.cs
+index 8f567d4..ae7b05d 100644
+--- a/src/Meitou.Simulation/Saving/SaveCapture.cs
++++ b/src/Meitou.Simulation/Saving/SaveCapture.cs
+@@ -127,6 +127,7 @@ public static partial class SaveCapture
+         options ??= new SaveCaptureOptions();
+ 
+         // The item on the mouse is not saved: it goes back into its window first (docs/game/ui-screens.md section 6 "Holding an item").
++        QualificationRecruitment.ValidatePending(world);
+         world.ReturnHeldItem();
+ 
+         // From here to the next tick (the mods' save data included) no lasting id is given: one given now would miss the ids file written below.
+@@ -135,6 +136,7 @@ public static partial class SaveCapture
+         var builder = prepared ?? PrepareBase(data, loaded, options);
+         var game = builder.Game;
+         VariableSave.Strip(game);
++        world.WriteQualificationIdentity(game.Camera.Record);
+         s_memoryPass = new MemoryPass();
+         SavedKit.OwnerNotes = s_memoryPass.Owners;
+         SavedKit.Factions = data.Factions;
+@@ -146,6 +148,7 @@ public static partial class SaveCapture
+         s_memoryPass.TownHands = TownHands(game, data, outposts);
+         var races = new Dictionary<string, RaceData?>(StringComparer.Ordinal);
+         var written = WritePlayerSquads(builder, world, data, loaded, options, clock, buildings, races);
++        var recruitmentRedirects = QualificationRecruitment.Reconcile(builder, world, written);
+         WriteSelection(game, world, written);
+         WriteUniques(game, world, written);
+ 
+@@ -164,6 +167,7 @@ public static partial class SaveCapture
+         options.HandlesWritten?.Invoke(s_memoryPass?.Handles ?? []);
+         game.LastingIds = world.LastingIds.Write(game, s_memoryPass?.ColdHandles ?? []);
+         WriteMemories();
++        QualificationRecruitment.Finish(game, world, recruitmentRedirects);
+ 
+         // Last, as the variables keep their data string ids, whose numbers no later record may count from.
+         VariableSave.Write(game, world, data.Db);
+@@ -995,6 +999,7 @@ public static partial class SaveCapture
+         SavedCharacterLink? link, bool isNew)
+     {
+         g.Strings["name"] = cold.Name;
++        world.WriteQualificationPerson(g, cold.QualificationPerson);
+         g.Bools["is leader"] = isLeader;
+         BountySave.Write(g, cold.Bounties, data.Relations, clock, world.Tick, world.TickSeconds);
+         CrimeSave.Write(g, cold);
+diff --git a/src/Meitou.Simulation/Saving/SaveLoader.cs b/src/Meitou.Simulation/Saving/SaveLoader.cs
+index 30cb78a..0c073c3 100644
+--- a/src/Meitou.Simulation/Saving/SaveLoader.cs
++++ b/src/Meitou.Simulation/Saving/SaveLoader.cs
+@@ -71,6 +71,7 @@ public static class SaveLoader
+         if (world.Tick != 0 || world.Characters.Count != 0)
+             throw new InvalidOperationException("A save is loaded into a world that has not started and has no characters.");
+ 
++        world.RestoreQualificationIdentity(save);
+         RestoreSeed(world, save);
+         var camera = save.Camera;
+         var loaded = new LoadedSave { Source = save, Clock = new SaveClock(camera.Day, camera.Hour, camera.Minute) };
+@@ -263,6 +264,7 @@ public static class SaveLoader
+         // The NPC platoons are made when their zones load; what that needs stays with the world (docs/simulation.md "Saves").
+         var context = new SavedPopulation
+         {
++            QualificationSource = save,
+             MeitouWritten = save.Camera.Record.Strings.ContainsKey(SeedKey),
+             Handles = handles,
+             InstanceOf = instanceOf,
+diff --git a/src/Meitou.Simulation/Saving/SavedPopulation.cs b/src/Meitou.Simulation/Saving/SavedPopulation.cs
+index 1b4f37d..cbc72ae 100644
+--- a/src/Meitou.Simulation/Saving/SavedPopulation.cs
++++ b/src/Meitou.Simulation/Saving/SavedPopulation.cs
+@@ -230,6 +230,8 @@ public sealed record SavedNest(string Instance, string TownId, Vector3 Position,
+ /// </summary>
+ public sealed class SavedPopulation
+ {
++    internal List<QualificationRecruitment> QualificationRecruitments { get; } = [];
++    internal SaveGame? QualificationSource { get; init; }
+     /// <summary>
+     /// The save was written by Meitou (its CAMERA holds the seed key): its platoons without <see cref="SavedPlatoon.BaseTownKey"/> predate the
+     /// replacement-aware <c>basetown</c>.
+@@ -530,7 +532,7 @@ internal static class SavedCharacters
+         string ownerId = sc.OwnerFactionId;
+         int faction = ownerId.Length > 0 && data.FactionIndex(ownerId) is var fi and >= 0 ? fi : fallbackFaction;
+         bool player = faction == playerFaction && (playerPlatoon || playerFaction >= 0);
+-        var cold = NewCold(p, platoonName, squad, faction, player);
++        var cold = NewCold(p, platoonName, squad, faction, player, world.ReadQualificationPerson(sc.GameState));
+         if (seat is not null) cold.Save!.Ragdoll = null;   // the ragdoll saved where it lay is not on that floor
+ 
+         cold.LastingId = world.LastingIds.ForSaved(sc);
+@@ -561,7 +563,7 @@ internal static class SavedCharacters
+     /// <summary>
+     /// The character's cold state as saved: its name (else its record's), faction, look and role, the player's orders, and its save link.
+     /// </summary>
+-    static CharacterCold NewCold(SavedParts p, string platoonName, Squad squad, int faction, bool player)
++    static CharacterCold NewCold(SavedParts p, string platoonName, Squad squad, int faction, bool player, QualificationPerson? person)
+     {
+         var sc = p.Source;
+         var race = p.Race;
+@@ -569,6 +571,7 @@ internal static class SavedCharacters
+         var medical = p.Medical;
+         return new CharacterCold
+         {
++            QualificationPerson = person,
+             Name = sc.Name.Length > 0 ? sc.Name : p.Record.Name,
+             Faction = faction,
+             Appearance = p.Look,

@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <!-- tools/play.ps1 passes the pinned engine's framework (tools/meitou-pin.json targetFramework) and its checkout (MeitouRoot) on every build;
+         these defaults name the same pin for a project built directly. -->
+    <CrossroadsTargetFramework Condition="'$(CrossroadsTargetFramework)' == ''">net11.0</CrossroadsTargetFramework>
+    <TargetFramework>$(CrossroadsTargetFramework)</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
+    <MeitouRoot Condition="'$(MeitouRoot)' == ''">$(MSBuildThisFileDirectory)../MeitouClient-v0.24.0</MeitouRoot>
+  </PropertyGroup>
+</Project>
